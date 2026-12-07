@@ -2,13 +2,13 @@
 
 This project implements a multiplayer Tetris variant on the Raspberry Pi 2350B, also found on the Raspberry Pi Pico 2.
 
-This project was created in 2025 with minimal LLM input. LLM assisted areas include the display driver in PIO and T-Spin detection logic.  
-All art assets, including fonts, were drawn by hand.
+This project was created in 2025 with minimal LLM input. LLM assisted areas include the display driver in PIO and T-Spin detection logic. All art assets, including fonts, were drawn by hand.
 
 
 ## Overview
 
-Battle Tetris runs on a 64×64 RGB LED matrix and supports head-to-head multiplayer using UART communication between two Proton boards.  
+Battle Tetris runs on a 64×64 RGB LED matrix and supports head-to-head multiplayer using UART communication between two Proton boards.
+  
 Gameplay uses an NES controller for input, includes custom audio playback over PWM, and features a full UI rendered with a custom bitmap font.
 
 ## Screenshots
@@ -17,7 +17,7 @@ Gameplay uses an NES controller for input, includes custom audio playback over P
 |:---:|:---:|
 | ![Title screen with singleplayer selected](art/example/title%20screen%20example.png) | ![Multiplayer gameplay with incoming garbage](art/example/multiplayer%20gameplay%20example.png) |
 
-## ## Core Features
+## Core Features
 
 - **LED Matrix Graphics**  
   Rendering to a 64×64 Adafruit matrix using PIO and two framebuffers. Display driver written from scratch, art drawn by hand.
