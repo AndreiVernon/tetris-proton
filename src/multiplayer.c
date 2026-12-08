@@ -21,8 +21,9 @@
 static volatile bool awaiting_ping_pong = false;
 static volatile bool received_pong = false;
 
-volatile bool grav_opt_received = false;
-volatile uint8_t grav_opt_temp = 0;
+//the other console's level timer arrives as two nibbles; bit 0 = low received, bit 1 = high
+static volatile uint8_t grav_opt_parts = 0;
+static volatile uint8_t grav_opt_temp = 0;
 
 volatile bool received_ping = false;
 volatile bool mp_sync_ready = false;
@@ -61,7 +62,11 @@ void mp_drain_rx() {
 static void mp_on_uart_irq() {
 	//read all pending bytes
 	while (uart_is_readable(UART_INST)) {
-		uint8_t msg_byte = uart_getc(UART_INST);
+		//drop bytes with line errors (noise, an unplugged cable)
+		uint32_t dr = uart_get_hw(UART_INST)->dr;
+		if (dr & (UART_UARTDR_OE_BITS | UART_UARTDR_BE_BITS | UART_UARTDR_PE_BITS | UART_UARTDR_FE_BITS)) continue;
+
+		uint8_t msg_byte = dr & 0xFF;
 		uint8_t arg = (msg_byte >> 4) & 0x0F; //upper nibble
 		uint8_t msg = msg_byte & 0x0F;       //lower nibble
 
@@ -93,7 +98,7 @@ static void mp_on_uart_irq() {
                 break;
 
             case mp_msg_send_lines:
-				garbage_queue -= arg;
+				if (multiplayer) garbage_queue -= arg;
                 break;
 
             case mp_msg_game_over:
@@ -119,14 +124,15 @@ static void mp_on_uart_irq() {
 			case mp_msg_grav_opt:
 			case mp_msg_grav_opt_hi:
 				if (!multiplayer) break;
-				if (msg == mp_msg_grav_opt) grav_opt_temp |= arg;
-				if (msg == mp_msg_grav_opt_hi) grav_opt_temp |= arg << 4;
-
-				if (grav_opt_received) {
-					if (arg > mp_level_timer) mp_level_timer_effective = arg;
+				if (msg == mp_msg_grav_opt) {
+					grav_opt_temp |= arg;
+					grav_opt_parts |= 1;
 				} else {
-					grav_opt_received = true;
+					grav_opt_temp |= arg << 4;
+					grav_opt_parts |= 2;
 				}
+
+				if (grav_opt_parts == 3 && grav_opt_temp > mp_level_timer) mp_level_timer_effective = grav_opt_temp;
 				break;
 
             default:               
@@ -139,6 +145,7 @@ void mp_uart_init() {
 	uart_init(UART_INST, DEFAULT_BAUD);
 	gpio_set_function(UART_TX_PIN, GPIO_FUNC_UART);
 	gpio_set_function(UART_RX_PIN, GPIO_FUNC_UART);
+	gpio_pull_up(UART_RX_PIN);  //unplugged reads as an idle line instead of a constant break
 
 	//disable fifo thresholds/tweaks, use default settings
 	uart_set_format(UART_INST, 8, 1, UART_PARITY_NONE);
@@ -151,6 +158,12 @@ void mp_uart_init() {
 	irq_set_exclusive_handler(UART_IRQ, mp_on_uart_irq);
 	irq_set_enabled(UART_IRQ, true);
 	uart_set_irq_enables(UART_INST, true, false);
+}
+
+//call before the other console can send its options
+void mp_reset_opts() {
+	grav_opt_parts = 0;
+	grav_opt_temp = 0;
 }
 
 //try handshake by sending ping and waiting for pong

@@ -60,7 +60,7 @@ void main_menu_loop() {
         mp_drain_rx();
 
         //detect other console
-        if (mp_handshake_blocking(1000)) {
+        if (mp_handshake_blocking(MP_HANDSHAKE_TIMEOUT_US)) {
             play_audio(SELECT_OPTION_SFX, true);
         } else {
             play_audio(PIECE_LOCK_SFX, true);
@@ -426,7 +426,7 @@ void game_over_loop() {
         mp_drain_rx();
 
         //detect other console
-        if (mp_handshake_blocking(1000)) {
+        if (mp_handshake_blocking(MP_HANDSHAKE_TIMEOUT_US)) {
             play_audio(SELECT_OPTION_SFX, true);
         } else {
             play_audio(PIECE_LOCK_SFX, true);

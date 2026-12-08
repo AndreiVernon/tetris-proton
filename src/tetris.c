@@ -2,6 +2,7 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/rand.h"
+#include "hardware/sync.h"
 #include "main.h"
 #include "tetris.h"
 #include "graphics.h"
@@ -12,6 +13,7 @@
 #define DISCONNECT_CHECK_MS 80  //check for connection presence every x ms
 #define PING_INTERVAL_MS 20  //several pings per check window, so one lost byte isn't a disconnect
 #define PAUSE_RESUME_DELAY_MS 200  //after pausing, resuming is ignored for this long
+#define GAME_START_JINGLE_MS 3150
 
 #define GENERATION_DELAY 0.1  //in s
 #define GRAVITY_INCREASE 0.007
@@ -184,8 +186,10 @@ void reset_game() {
     lock_reset_count = 0;
     lowest_height_reached = M_HEIGHT;
 
+    //here, well before the other console sends its options (after the fade in game_loop)
     mp_level_timer_effective = mp_level_timer;
     start_level_effective = start_level;
+    mp_reset_opts();
 
     total_lines_sent = 0;
     total_lines_rcvd = 0;
@@ -581,14 +585,21 @@ int drop_piece(int drop_count) {
 //add garbage to matrix
 void add_garbage() {
     if (!multiplayer) return;
-    if (garbage_queue >= 0) return;
+
+    //take the incoming lines in one step: the UART IRQ also changes garbage_queue
+    uint32_t irq = save_and_disable_interrupts();
+    int incoming = garbage_queue < 0 ? -garbage_queue : 0;
+    if (incoming) garbage_queue = 0;
+    restore_interrupts(irq);
+
+    if (incoming == 0) return;
 
     play_audio(GARBAGE_SFX, true);
 
     //randomly select gap block
     int gap_x = get_rand_32_uniform_scaled(M_WIDTH);
 
-    while (garbage_queue < 0) {
+    for (int i = 0; i < incoming; i++) {
         total_lines_rcvd++;
 
         shift_lines(0, 1);
@@ -600,22 +611,27 @@ void add_garbage() {
 
         //if garbage covers active piece, push it out of the floor
         if (is_colliding(false)) active_piece.y++;
-
-        garbage_queue++;
     }
 }
 
 void send_garbage(int amount) {
     if (!multiplayer) return;
 
+    //cancel incoming lines first, in one step: the UART IRQ also changes garbage_queue
+    uint32_t irq = save_and_disable_interrupts();
     garbage_queue += amount;
+    int outgoing = garbage_queue > 0 ? garbage_queue : 0;
+    if (outgoing) garbage_queue = 0;
+    restore_interrupts(irq);
 
-    //if already receiving more than we are sending out
-    if (garbage_queue <= 0) return;
+    total_lines_sent += outgoing;
 
-    mp_send_msg_packed(mp_msg_send_lines, garbage_queue);
-    total_lines_sent += garbage_queue;
-    garbage_queue = 0;
+    //a message carries at most 15 lines
+    while (outgoing > 0) {
+        int chunk = outgoing < 15 ? outgoing : 15;
+        mp_send_msg_packed(mp_msg_send_lines, chunk);
+        outgoing -= chunk;
+    }
 }
 
 //callback function for add_repeating_timer calls
@@ -1185,17 +1201,27 @@ void game_loop() {
     sleep_ms(100);
 
     if (multiplayer) {
-        grav_opt_received = false;
-        grav_opt_temp = 0;
-
         //send options sync
         mp_send_msg_packed(mp_msg_level_opt, start_level);
         mp_send_msg_packed(mp_msg_grav_opt, ((uint8_t)mp_level_timer) & 0x0F);
-        mp_send_msg_packed(mp_msg_grav_opt_hi, ((uint8_t)mp_level_timer) & 0xF0);
+        mp_send_msg_packed(mp_msg_grav_opt_hi, ((uint8_t)mp_level_timer) >> 4);
     }
 
     play_audio(GAME_START_SFX, true);
-    sleep_ms(3150);
+    if (multiplayer) {
+        sleep_ms(GAME_START_JINGLE_MS);
+    } else {
+        //select skips the jingle
+        uint32_t jingle_start_ms = to_ms_since_boot(get_absolute_time());
+        while (to_ms_since_boot(get_absolute_time()) - jingle_start_ms < GAME_START_JINGLE_MS) {
+            get_inputs();
+            if (cur_inputs.select) {
+                play_audio(SILENCE_SFX, true);
+                break;
+            }
+            sleep_ms(1);
+        }
+    }
 
     game_start_time = to_ms_since_boot(get_absolute_time());
     level = start_level_effective;

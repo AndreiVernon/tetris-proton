@@ -19,14 +19,17 @@ extern volatile bool received_ping;
 extern volatile bool mp_sync_ready;
 extern volatile bool mp_sync_awaiting;
 extern volatile int mp_pause_received;
-extern volatile bool grav_opt_received;
-extern volatile uint8_t grav_opt_temp;
 extern volatile bool mp_game_conn_received;
+
+//a reply takes ~0.75 ms (two bytes plus the UART's ~280 us receive timeout on each side);
+//this only limits how long "no console found" takes, a found console returns as soon as it replies
+#define MP_HANDSHAKE_TIMEOUT_US 3000
 
 void mp_uart_init();
 bool mp_send_msg(mp_msg_t msg);
 bool mp_send_msg_packed(mp_msg_t msg, uint8_t arg);
 void mp_drain_rx();
+void mp_reset_opts();
 
 //try handshake by sending ping and waiting for pong
 bool mp_handshake_blocking(uint64_t timeout_us);
