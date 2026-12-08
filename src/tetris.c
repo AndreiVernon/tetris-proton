@@ -10,6 +10,8 @@
 #include "multiplayer.h"
 
 #define DISCONNECT_CHECK_MS 80  //check for connection presence every x ms
+#define PING_INTERVAL_MS 20  //several pings per check window, so one lost byte isn't a disconnect
+#define PAUSE_RESUME_DELAY_MS 200  //after pausing, resuming is ignored for this long
 
 #define GENERATION_DELAY 0.1  //in s
 #define GRAVITY_INCREASE 0.007
@@ -1117,6 +1119,7 @@ void pause_game() {
 
     if (game_connected) {
         int NUM_OPTS = 2;
+        bool can_resume = to_ms_since_boot(get_absolute_time()) - game_paused_time >= PAUSE_RESUME_DELAY_MS;
         if (cur_inputs.up) {
             cur_sel = (cur_sel - 1 + NUM_OPTS) % NUM_OPTS;
             play_audio(SWITCH_OPTION_SFX, true);
@@ -1127,7 +1130,7 @@ void pause_game() {
             play_audio(SWITCH_OPTION_SFX, true);
         }
 
-        if (cur_inputs.pause || cur_inputs.b) {
+        if ((cur_inputs.pause || cur_inputs.b) && can_resume) {
             //consume
             cur_inputs.pause = false;
             cur_inputs.rot_left = false;
@@ -1136,7 +1139,7 @@ void pause_game() {
         }
 
         if (cur_inputs.a) {      
-            if (cur_sel == 0) {
+            if (cur_sel == 0 && can_resume) {
                 //consume
                 cur_inputs.a = false;
                 cur_inputs.rot_right = false;
@@ -1206,6 +1209,7 @@ void game_loop() {
     sleep_ms(50);
 
     uint32_t last_conn_check_ms = to_ms_since_boot(get_absolute_time());
+    uint32_t last_ping_ms = last_conn_check_ms - PING_INTERVAL_MS;  //ping on the first frame
 
     play_audio(song_choice, false);
 
@@ -1214,9 +1218,13 @@ void game_loop() {
 
         //game connection check: disconnected if no ping arrived during the last window
         if (multiplayer) {
-            mp_send_msg_packed(mp_msg_ping, 3);
-
             uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+
+            if (now_ms - last_ping_ms >= PING_INTERVAL_MS) {
+                mp_send_msg_packed(mp_msg_ping, 3);
+                last_ping_ms = now_ms;
+            }
+
             if (now_ms - last_conn_check_ms >= DISCONNECT_CHECK_MS) {
                 game_connected = mp_game_conn_received;
                 mp_game_conn_received = false;

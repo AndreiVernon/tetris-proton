@@ -3,8 +3,9 @@
 
 #include "pico/stdlib.h"
 
-#define SHOW_FPS 1  //1 = draw frames pushed per second in the top right corner
+#define SHOW_FPS 1  //top right counter: 1 = game frames per second, 2 = panel refreshes per second
 #define FPS_WINDOW_MS 100  //how often the fps counter updates (averaged over this window)
+#define SHOW_GRADIENT_TEST 1  //title screen: 0-63 grey ramp on the second-to-last row, one level per column
 
 void wait_and_push_frame();
 

@@ -1,17 +1,44 @@
-.program hub75
-.side_set 1
+; HUB75 refresh in two state machines on the same PIO, fed by DMA:
+;   hub75_data shifts each row's pixels into the panel
+;   hub75_row latches the row, selects its address and lights it for its bit-plane's time
+; While one row is lit, the next row is already shifting in.
+; IRQ 0: data -> row, "row shifted". IRQ 1: row -> data, "row latched, shift the next one".
 
-; PIN MAPPING:
-; OUT pins (6)  : R1, G1, B1, R2, G2, B2
-; SIDE-SET pin  : CLK
+.program hub75_data
+.side_set 1                 ; CLK
 
+; OUT pins (6): R1, G1, B1, R2, G2, B2
+; Autopull at 30 bits: 5 pixels of 6 bits per word, top 2 bits unused.
+; y holds pixels per row - 1, loaded at init.
 .wrap_target
-    ; 1. Output the bottom 6 bits of data to the pins.
-    ;    Drive CLK (side-set) LOW.
-    out pins, 6    side 0
+    mov x, y            side 0
+pixel:
+    out pins, 6         side 0
+    jmp x-- pixel       side 1  ; rising edge clocks the pixel in
+    irq set 0           side 0
+    wait 1 irq 1        side 0
+.wrap
 
-    ; 2. Discard the remaining 26 bits of the 32-bit integer.
-    ;    Drive CLK (side-set) HIGH.
-    ;    This creates the rising edge needed to shift data into the panel.
-    out null, 26   side 1
+
+.program hub75_row
+.side_set 1                 ; OE, active low
+
+; OUT pins (6): GPIO 8-13 = C, E, B, D, LAT, A
+; Two words per row-plane, autopull at 32:
+;   word A: [5:0] address with LAT high, [11:6] address with LAT low, [31:12] settle cycles - 1
+;   word B: [15:0] lit cycles - 1, [31:16] dark cycles - 1
+.wrap_target
+    wait 1 irq 0        side 1
+    out pins, 6         side 1 [7]  ; new address, LAT high for 8 cycles
+    out pins, 6         side 1      ; LAT low: the shifted row is now on the drivers' outputs
+    irq set 1           side 1
+    out x, 20           side 1
+settle:
+    jmp x-- settle      side 1      ; let the row drivers switch before lighting
+    out x, 16           side 1
+lit:
+    jmp x-- lit         side 0
+    out x, 16           side 1
+dark:
+    jmp x-- dark        side 1      ; padding that sets the overall brightness
 .wrap

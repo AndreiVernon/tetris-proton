@@ -68,10 +68,10 @@ void set_pixel_color(uint8_t *arr, uint8_t shape_id, bool dim) {
 
 //coords are for bottom left corner of block
 void set_block_color(int frame_y, int frame_x, uint8_t shape_id, bool dim) {
-    set_pixel_color(framebuffer[!fbf_rdy][frame_y][frame_x], shape_id, dim);
-    set_pixel_color(framebuffer[!fbf_rdy][frame_y][frame_x + 1], shape_id, dim);
-    set_pixel_color(framebuffer[!fbf_rdy][frame_y + 1][frame_x], shape_id, dim);
-    set_pixel_color(framebuffer[!fbf_rdy][frame_y + 1][frame_x + 1], shape_id, dim);
+    set_pixel_color(framebuffer[frame_y][frame_x], shape_id, dim);
+    set_pixel_color(framebuffer[frame_y][frame_x + 1], shape_id, dim);
+    set_pixel_color(framebuffer[frame_y + 1][frame_x], shape_id, dim);
+    set_pixel_color(framebuffer[frame_y + 1][frame_x + 1], shape_id, dim);
 }
 
 void render_matrix() {
@@ -266,7 +266,7 @@ void draw_text(const char *s, int x, int y, int justify, bool underline, bool ad
                     int fx = cursor_x + col;
                     if (fx < 0 || fx >= PANEL_WIDTH) continue;
 
-                    set_pixel_color(framebuffer[!fbf_rdy][fy][fx], shape_id, false);
+                    set_pixel_color(framebuffer[fy][fx], shape_id, false);
 
                     if (end_of_underline < fx) end_of_underline = fx;
                 }
@@ -289,7 +289,7 @@ void draw_text(const char *s, int x, int y, int justify, bool underline, bool ad
     if (underline && origin_y - 2 >= 0 && origin_y - 2 < PANEL_HEIGHT) {
         if (start_of_underline < 0) start_of_underline = 0;
         for (int x = start_of_underline; x <= end_of_underline && x < PANEL_WIDTH; x++) {
-            set_pixel_color(framebuffer[!fbf_rdy][origin_y-2][x], shape_id, false);
+            set_pixel_color(framebuffer[origin_y-2][x], shape_id, false);
         }
     }
 }
@@ -297,13 +297,19 @@ void draw_text(const char *s, int x, int y, int justify, bool underline, bool ad
 #if SHOW_FPS
 static void render_fps() {
     static uint64_t window_start_us;
-    static uint32_t frames, fps;
+    static uint32_t window_start_count, fps;
     uint64_t now = time_us_64();
 
-    frames++;
+#if SHOW_FPS == 2
+    uint32_t count = display_refresh_count();
+#else
+    static uint32_t count;
+    count++;
+#endif
+
     if (now - window_start_us >= FPS_WINDOW_MS * 1000) {
-        fps = frames * 1000000ull / (now - window_start_us);
-        frames = 0;
+        fps = (count - window_start_count) * 1000000ull / (now - window_start_us);
+        window_start_count = count;
         window_start_us = now;
     }
 
@@ -314,7 +320,7 @@ static void render_fps() {
     int text_w = get_text_width(text);
     for (int y = FRAME_HEIGHT - FONT_HEIGHT - 1; y < FRAME_HEIGHT; y++) {
         for (int x = FRAME_WIDTH - text_w - 1; x < FRAME_WIDTH; x++) {
-            memset(framebuffer[!fbf_rdy][y][x], 0, 3);
+            memset(framebuffer[y][x], 0, 3);
         }
     }
 
@@ -326,8 +332,7 @@ void wait_and_push_frame() {
 #if SHOW_FPS
     render_fps();
 #endif
-    fbf_swap_request = true;
-    while (fbf_swap_request) tight_loop_contents();
+    display_present();
 }
 
 void render_garbage_queue() {
@@ -337,7 +342,7 @@ void render_garbage_queue() {
     for (int y = y_offset; y < FRAME_HEIGHT; y++) {
         for (int x = x_offset; x < x_offset + 3; x++) {
             if (y == y_offset || x == x_offset)
-                set_pixel_color(framebuffer[!fbf_rdy][y][x], WALL, false);
+                set_pixel_color(framebuffer[y][x], WALL, false);
         }
     }
 
@@ -355,16 +360,16 @@ void dim_screen(float dim_factor) {
 
     //8.8 fixed point: the build has no hardware FPU, so a float multiply per byte is very slow
     uint32_t scale = (uint32_t)(dim_factor * 256.0f + 0.5f);
-    uint8_t *px = (uint8_t *)framebuffer[!fbf_rdy];
-    for (size_t i = 0; i < sizeof(framebuffer[0]); i++) {
+    uint8_t *px = (uint8_t *)framebuffer;
+    for (size_t i = 0; i < sizeof(framebuffer); i++) {
         px[i] = (px[i] * scale) >> 8;
     }
 }
 
 //dir: 0 = fadeout, 1 = fadein
 void fade(int duration_ms, bool dir) {
-    static uint8_t orig[sizeof(framebuffer[0])];
-    memcpy(orig, framebuffer[!fbf_rdy], sizeof(orig));
+    static uint8_t orig[sizeof(framebuffer)];
+    memcpy(orig, framebuffer, sizeof(orig));
 
     uint32_t start = to_ms_since_boot(get_absolute_time());
     float progress;
@@ -374,7 +379,7 @@ void fade(int duration_ms, bool dir) {
         uint32_t elapsed = to_ms_since_boot(get_absolute_time()) - start;
         progress = (elapsed >= (uint32_t)duration_ms) ? 1.0f : elapsed / (float)duration_ms;
 
-        memcpy(framebuffer[!fbf_rdy], orig, sizeof(orig));
+        memcpy(framebuffer, orig, sizeof(orig));
         dim_screen(dir ? progress : 1.0f - progress);
         wait_and_push_frame();
     } while (progress < 1.0f);
@@ -382,7 +387,7 @@ void fade(int duration_ms, bool dir) {
 
 void render_frame() {
     //render background
-    memcpy(framebuffer[!fbf_rdy], background, sizeof(framebuffer[!fbf_rdy]));
+    memcpy(framebuffer, background, sizeof(framebuffer));
 
     render_matrix();
 
@@ -420,7 +425,13 @@ void render_frame() {
 
 void render_main_menu(int cur_sel, bool mp_wait) {
     //logo
-    memcpy(framebuffer[!fbf_rdy], title_background, sizeof(framebuffer[!fbf_rdy]));
+    memcpy(framebuffer, title_background, sizeof(framebuffer));
+
+#if SHOW_GRADIENT_TEST
+    //each column is one level brighter than the last: the left end shows whether the
+    //shortest bit-planes light, the whole ramp whether the steps are even
+    for (int x = 0; x < FRAME_WIDTH; x++) memset(framebuffer[1][x], x, 3);
+#endif
 
     draw_text("singleplayer", 32, 23, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
