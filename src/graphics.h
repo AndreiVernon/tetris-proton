@@ -3,6 +3,9 @@
 
 #include "pico/stdlib.h"
 
+#define SHOW_FPS 1  //1 = draw frames pushed per second in the top right corner
+#define FPS_WINDOW_MS 100  //how often the fps counter updates (averaged over this window)
+
 void wait_and_push_frame();
 
 void render_frame();

@@ -136,7 +136,7 @@ void update_gravity() {
     gravity = pow((0.8 - ((level - 1) * GRAVITY_INCREASE)), (level - 1));
 }
 
-//returns time in s
+//returns time in ms
 uint32_t get_game_time() {
     return to_ms_since_boot(get_absolute_time()) - game_start_time;
 }

@@ -17,11 +17,6 @@
 #define LETTER_SPACING 1
 #define SPACE_WIDTH 1
 
-void wait_and_push_frame() {
-    fbf_swap_request = true;
-    while (fbf_swap_request) tight_loop_contents();
-}
-
 void set_pixel_color(uint8_t *arr, uint8_t shape_id, bool dim) {
     switch (shape_id) {
         case I_PIECE:
@@ -291,11 +286,48 @@ void draw_text(const char *s, int x, int y, int justify, bool underline, bool ad
         }
     }
 
-    if (underline) {
-        for (int x = start_of_underline; x <= end_of_underline; x++) {
+    if (underline && origin_y - 2 >= 0 && origin_y - 2 < PANEL_HEIGHT) {
+        if (start_of_underline < 0) start_of_underline = 0;
+        for (int x = start_of_underline; x <= end_of_underline && x < PANEL_WIDTH; x++) {
             set_pixel_color(framebuffer[!fbf_rdy][origin_y-2][x], shape_id, false);
         }
     }
+}
+
+#if SHOW_FPS
+static void render_fps() {
+    static uint64_t window_start_us;
+    static uint32_t frames, fps;
+    uint64_t now = time_us_64();
+
+    frames++;
+    if (now - window_start_us >= FPS_WINDOW_MS * 1000) {
+        fps = frames * 1000000ull / (now - window_start_us);
+        frames = 0;
+        window_start_us = now;
+    }
+
+    char text[4];
+    snprintf(text, sizeof(text), "%lu", fps > 999 ? 999 : fps);
+
+    //black backing (1 px border) so the digits stay readable over the background
+    int text_w = get_text_width(text);
+    for (int y = FRAME_HEIGHT - FONT_HEIGHT - 1; y < FRAME_HEIGHT; y++) {
+        for (int x = FRAME_WIDTH - text_w - 1; x < FRAME_WIDTH; x++) {
+            memset(framebuffer[!fbf_rdy][y][x], 0, 3);
+        }
+    }
+
+    draw_text(text, FRAME_WIDTH, FRAME_HEIGHT - FONT_HEIGHT, 1, false, false, SELECTED_TEXT);
+}
+#endif
+
+void wait_and_push_frame() {
+#if SHOW_FPS
+    render_fps();
+#endif
+    fbf_swap_request = true;
+    while (fbf_swap_request) tight_loop_contents();
 }
 
 void render_garbage_queue() {
@@ -319,14 +351,13 @@ void render_garbage_queue() {
 }
 
 void dim_screen(float dim_factor) {
-    if (dim_factor == 1.0f) return;
+    if (dim_factor >= 1.0f) return;
 
-    for (int y = 0; y < FRAME_HEIGHT; y++) {
-        for (int x = 0; x < FRAME_WIDTH; x++) {
-            for (int px = 0; px < 3; px++) {
-                framebuffer[!fbf_rdy][y][x][px] *= dim_factor;
-            }
-        }
+    //8.8 fixed point: the build has no hardware FPU, so a float multiply per byte is very slow
+    uint32_t scale = (uint32_t)(dim_factor * 256.0f + 0.5f);
+    uint8_t *px = (uint8_t *)framebuffer[!fbf_rdy];
+    for (size_t i = 0; i < sizeof(framebuffer[0]); i++) {
+        px[i] = (px[i] * scale) >> 8;
     }
 }
 
