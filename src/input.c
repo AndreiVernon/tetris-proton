@@ -6,74 +6,80 @@
 #define LAT_PIN 19
 #define D0_PIN 20
 
+//controller read timing, ~19 us per read. The NES uses 12 and 6 (~110 us); the 4021 shift
+//register needs well under 1 us even at 3.3 V, the margin is for the cable. Raise if buttons misread.
+//12 and 6 = exact NES timing
+#define LATCH_US 2
+#define HALF_CLOCK_US 1
+
+//after a button changes, further changes to it are ignored this long so contact bounce can't
+//register as extra presses. The first change still counts right away, so this adds no lag.
+#define DEBOUNCE_US 5000ULL
+
+//das timings in microseconds
+#define DAS_US 166667ULL  //10 frames at 60 fps
+#define ARR_US 33333ULL   //2 frames
+
 RawInputState raw_inputs = {0};
 InputState cur_inputs = {0};
 
 bool hard_drop_dir = HARD_DROP_DIR_DEF;
 
-static uint64_t left_press_time, left_last_rep;
-static uint64_t right_press_time, right_last_rep;
-static bool last_move_dir; //0 = left, 1 = right
+//debounced buttons, bit i = button i in shift order (a, b, select, start, up, down, left, right)
+static uint8_t stable_buttons;
+static uint64_t changed_at[8];
+
+static uint64_t left_next_move, right_next_move;  //0 while released
+static bool last_pressed_dir; //0 = left, 1 = right
 static uint8_t up_buf, down_buf, left_edge_buf, right_edge_buf, a_buf, b_buf, start_buf, select_buf;
 
-//das timings in microseconds
-//10 frames ~= 167ms
-//2 frames  ~= 33ms
-//subtract 2ms to account for frame times
-#define DAS_US 164000ULL
-#define ARR_US 31000ULL
-
-//init gpio and such
-//set all buffer variables to 0
 void init_inputs() {
     memset(&raw_inputs, 0, sizeof(raw_inputs));
     memset(&cur_inputs, 0, sizeof(cur_inputs));
 
-    left_press_time = right_press_time = 0ULL;
-    left_last_rep   = right_last_rep   = 0ULL;
-    last_move_dir = false;
+    stable_buttons = 0;
+    memset(changed_at, 0, sizeof(changed_at));
+    left_next_move = right_next_move = 0ULL;
+    last_pressed_dir = false;
     up_buf = down_buf = left_edge_buf = right_edge_buf = a_buf = b_buf = start_buf = select_buf = 0;
 
-    // controller gpio
-    gpio_init_mask(0b111 << 18);
-    gpio_set_dir(18, true);
-    gpio_set_dir(19, true);
-    gpio_set_dir(20, false);
+    gpio_init(CLK_PIN);
+    gpio_set_dir(CLK_PIN, GPIO_OUT);
+    gpio_init(LAT_PIN);
+    gpio_set_dir(LAT_PIN, GPIO_OUT);
+    gpio_init(D0_PIN);
+    gpio_set_dir(D0_PIN, GPIO_IN);
+    gpio_pull_up(D0_PIN);  //a loose data wire reads as nothing pressed instead of noise
 }
 
-//set values in raw_inputs
-void read_raw_inputs() {
+//one controller read, bit i = button i in shift order, 1 = pressed
+static uint8_t read_controller() {
     gpio_put(LAT_PIN, 1);
-    sleep_us(12);
+    busy_wait_us_32(LATCH_US);
     gpio_put(LAT_PIN, 0);
+    busy_wait_us_32(HALF_CLOCK_US);
 
-    bool buttons_array[8];
-    buttons_array[0] = !gpio_get(D0_PIN);
-    sleep_us(6);
-
-    for(int i = 1; i < 8; i++) {
+    uint8_t bits = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!gpio_get(D0_PIN)) bits |= 1u << i;
         gpio_put(CLK_PIN, 1);
-        sleep_us(6);
+        busy_wait_us_32(HALF_CLOCK_US);
         gpio_put(CLK_PIN, 0);
-
-        buttons_array[i] = !gpio_get(D0_PIN);
-        sleep_us(6);
+        busy_wait_us_32(HALF_CLOCK_US);
     }
-
-    gpio_put(CLK_PIN, 1);
-    sleep_us(6);
-    gpio_put(CLK_PIN, 0);
-
-    raw_inputs.a = buttons_array[0];
-    raw_inputs.b = buttons_array[1];
-    raw_inputs.select = buttons_array[2];
-    raw_inputs.start = buttons_array[3];
-    raw_inputs.up = buttons_array[4];
-    raw_inputs.down = buttons_array[5];
-    raw_inputs.left = buttons_array[6];
-    raw_inputs.right = buttons_array[7];
+    return bits;
 }
 
+static uint8_t debounce(uint8_t sample, uint64_t now) {
+    for (int i = 0; i < 8; i++) {
+        uint8_t bit = 1u << i;
+        if (((sample ^ stable_buttons) & bit) && now - changed_at[i] >= DEBOUNCE_US) {
+            stable_buttons ^= bit;
+            changed_at[i] = now;
+        }
+    }
+    return stable_buttons;
+}
 
 static inline bool edge_activated_u8(uint8_t buf) {
     //bit1 = previous, bit0 = current
@@ -81,60 +87,57 @@ static inline bool edge_activated_u8(uint8_t buf) {
     //00 - do nothing
     //01 - just pressed, activate input
     //11 - being held, do nothing
-    //10 - just let go, do nothing 
+    //10 - just let go, do nothing
 
     return (buf & 0b11u) == 0b01u;
 }
 
-//dir: 0 = left, 1 = right
-static bool das_should_move(bool curr_pressed, uint64_t *press_time_p, uint64_t *last_rep_p, bool dir) {
-    //if not held, reset timers and do nothing
-    if (!curr_pressed) {
-        *press_time_p = 0ULL;
-        *last_rep_p = 0ULL;
+//true on the press, then every ARR_US once held for DAS_US. dir: 0 = left, 1 = right
+static bool das_should_move(bool pressed, uint64_t *next_move, bool dir, uint64_t now) {
+    if (!pressed) {
+        *next_move = 0ULL;
         return false;
     }
 
-    uint64_t now = to_us_since_boot(get_absolute_time());
-
-    //just pressed: press_time was zero
-    if (*press_time_p == 0ULL) {
-        *press_time_p = now;
-        *last_rep_p = now;
-        last_move_dir = dir;
+    if (*next_move == 0ULL) {
+        *next_move = now + DAS_US;
+        last_pressed_dir = dir;
         return true;
     }
 
-    //held but still in initial DAS delay
-    if (now - *press_time_p < DAS_US) {
-        return false;
-    }
+    if (now < *next_move) return false;
 
-    //past DAS delay: allow repeats at ARR_US interval
-    if (now - *last_rep_p >= ARR_US) {
-        *last_rep_p = now;
-        last_move_dir = dir;
-        return true;
-    }
-
-    return false;
+    //fixed schedule, so the frame rate doesn't stretch the repeat rate; after a stall, start over from now
+    *next_move += ARR_US;
+    if (*next_move <= now) *next_move = now + ARR_US;
+    return true;
 }
 
 //three types of input
 //1: no processing (just mirror the button state): soft drop
 //2: hold and release (only activate after releasing and repressing): rotation, pause, hold, hard drop
-//3: DAS (move once on press, delay 0.3s, then move every other frame): move left, move right
+//3: DAS (move once on press, wait DAS_US, then move every ARR_US): move left, move right
 void get_inputs(void) {
-    read_raw_inputs();
+    const uint64_t now = time_us_64();
+    const uint8_t buttons = debounce(read_controller(), now);
+
+    raw_inputs.a      = buttons & (1u << 0);
+    raw_inputs.b      = buttons & (1u << 1);
+    raw_inputs.select = buttons & (1u << 2);
+    raw_inputs.start  = buttons & (1u << 3);
+    raw_inputs.up     = buttons & (1u << 4);
+    raw_inputs.down   = buttons & (1u << 5);
+    raw_inputs.left   = buttons & (1u << 6);
+    raw_inputs.right  = buttons & (1u << 7);
 
     //no processing
     cur_inputs.soft_drop = raw_inputs.up;
 
     //hold and release
-    up_buf         = ((up_buf         << 1) | raw_inputs.up)   & 0b11;
+    up_buf         = ((up_buf         << 1) | raw_inputs.up)     & 0b11;
     down_buf       = ((down_buf       << 1) | raw_inputs.down)   & 0b11;
     left_edge_buf  = ((left_edge_buf  << 1) | raw_inputs.left)   & 0b11;
-    right_edge_buf = ((right_edge_buf << 1) | raw_inputs.right)   & 0b11;
+    right_edge_buf = ((right_edge_buf << 1) | raw_inputs.right)  & 0b11;
     a_buf          = ((a_buf          << 1) | raw_inputs.a)      & 0b11;
     b_buf          = ((b_buf          << 1) | raw_inputs.b)      & 0b11;
     start_buf      = ((start_buf      << 1) | raw_inputs.start)  & 0b11;
@@ -150,13 +153,13 @@ void get_inputs(void) {
     if (cur_inputs.rot_left && cur_inputs.rot_right) cur_inputs.rot_right = false;
 
     //DAS (timer-based)
-    cur_inputs.left  = das_should_move(raw_inputs.left,  &left_press_time,  &left_last_rep,  false);
-    cur_inputs.right = das_should_move(raw_inputs.right, &right_press_time, &right_last_rep, true);
+    cur_inputs.left  = das_should_move(raw_inputs.left,  &left_next_move,  false, now);
+    cur_inputs.right = das_should_move(raw_inputs.right, &right_next_move, true,  now);
 
-    //if both directions are pressed, only enable most recent
-    if (cur_inputs.left && cur_inputs.right) {
-        if (!last_move_dir) cur_inputs.right = false;
-        else cur_inputs.left = false;
+    //while both directions are held, only the most recently pressed one moves
+    if (raw_inputs.left && raw_inputs.right) {
+        if (last_pressed_dir) cur_inputs.left = false;
+        else cur_inputs.right = false;
     }
 
     //mirror menu inputs
