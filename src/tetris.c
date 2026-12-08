@@ -1,7 +1,5 @@
-#include <stdio.h>
 #include <math.h>
 #include <string.h>
-#include <stdlib.h>
 #include "pico/stdlib.h"
 #include "pico/rand.h"
 #include "main.h"
@@ -85,7 +83,6 @@ int last_kick_index = 0;  //wall kick test (0-4) used by the last successful rot
 volatile bool in_game = false;
 int game_connected = true;
 
-const int piece_mask_sizes[7] = {5, 2, 3, 3, 3, 3, 3};
 //from bottom left to top right
 const uint8_t piece_masks[7][25] = {
     {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},  // I (0)
@@ -271,7 +268,7 @@ void lock_piece() {
 //generates number between 0..max-1
 uint32_t get_rand_32_uniform_scaled(uint32_t max) {
     uint32_t j;
-    int limit = UINT32_MAX - (UINT32_MAX % max);
+    uint32_t limit = UINT32_MAX - (UINT32_MAX % max);
 
     do {
         j = get_rand_32();

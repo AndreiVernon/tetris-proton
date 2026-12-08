@@ -2,8 +2,6 @@
 #include <string.h>
 #include "input.h"
 
-#define DAS_FRAMES 10
-
 #define CLK_PIN 18
 #define LAT_PIN 19
 #define D0_PIN 20

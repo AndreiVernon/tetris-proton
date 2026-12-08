@@ -1,4 +1,3 @@
-#include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include "pico/stdlib.h"
@@ -13,8 +12,6 @@
 #define UART_TX_PIN 40
 #define UART_RX_PIN 41
 
-#define HANDSHAKE_RETRY_MS 100
-#define HANDSHAKE_TOTAL_TIMEOUT_MS 3000
 #define DEFAULT_BAUD 115200
 
 //init uart hardware

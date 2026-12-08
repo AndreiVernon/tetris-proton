@@ -1,8 +1,6 @@
 #include "pico/stdlib.h"
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
-#include <stdlib.h>
 #include "graphics.h"
 #include "sound.h"
 #include "tetris.h"
@@ -90,7 +88,6 @@ void render_matrix() {
             int frame_x = MATRIX_OFFSET_X + x * 2;
 
             if (frame_y >= FRAME_HEIGHT || frame_x >= FRAME_WIDTH) continue;
-            // || frame_y < 0 || frame_x < 0
 
             set_block_color(frame_y, frame_x, matrix[y][x], true);
         }
@@ -363,8 +360,6 @@ void render_frame() {
         render_piece(ghost_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
         render_piece(active_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
     }
-
-    // render_clear_line();
 
     render_hold();
     render_next();

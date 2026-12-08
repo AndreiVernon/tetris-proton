@@ -49,7 +49,6 @@ extern int rand_bag[14];
 extern int rand_bag_loc;
 extern GamePhase cur_phase;
 
-extern const int piece_mask_sizes[7];
 extern const uint8_t piece_masks[7][25];
 
 extern bool multiplayer;

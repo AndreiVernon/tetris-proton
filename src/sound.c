@@ -1,5 +1,3 @@
-#include <stdio.h>
-#include <math.h>
 #include "pico/stdlib.h"
 #include "hardware/pwm.h"
 #include "hardware/dma.h"

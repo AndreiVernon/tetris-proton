@@ -300,8 +300,6 @@ int main() {
     
     stdio_init_all();
 
-    // display_init();
-    // multicore_launch_core1(display_loop);
     pio_init();
     multicore_launch_core1(pio_loop);
 
