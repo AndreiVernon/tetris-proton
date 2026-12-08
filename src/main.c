@@ -108,19 +108,24 @@ void main_menu_loop() {
 //brightness in percent of the default
 static const uint16_t brightness_levels[] = {25, 35, 45, 55, 65, 75, 85, 100, 141, 200, 250};
 #define BRIGHTNESS_LEVELS ((int)(sizeof(brightness_levels) / sizeof(brightness_levels[0])))
-#define BRIGHTNESS_LEVEL_DEF 4  //65%
+#define BRIGHTNESS_LEVEL_DEF 2  //45%
 //refresh rates offered below the fastest the brightness allows
 static const uint16_t refresh_rates[] = {30, 60, 120, 144, 240, 360, 480};
 #define REFRESH_RATES ((int)(sizeof(refresh_rates) / sizeof(refresh_rates[0])))
+#define BIT_DEPTH_MIN 6
+#define BIT_DEPTH_DEF DISPLAY_MAX_BITS
 //motion test speed: px/s of the fastest row
-static const uint16_t test_speeds[] = {15, 30, 60, 120, 240, 480, 960};
-#define TEST_SPEEDS ((int)(sizeof(test_speeds) / sizeof(test_speeds[0])))
-#define TEST_SPEED_DEF 3  //120 px/s
+#define TEST_SPEED 240
+//test speed option, replaced by bit depth
+// static const uint16_t test_speeds[] = {15, 30, 60, 120, 240, 480, 960};
+// #define TEST_SPEEDS ((int)(sizeof(test_speeds) / sizeof(test_speeds[0])))
+// #define TEST_SPEED_DEF 4  //240 px/s
 
 static int brightness_level = BRIGHTNESS_LEVEL_DEF;
-static int test_speed = TEST_SPEED_DEF;
-static uint32_t refresh_setting = 0;  //0 = the fastest the brightness allows
-static uint32_t max_refresh_hz;  //for the current brightness and pulse, updated when they change
+static int bit_depth = BIT_DEPTH_DEF;
+// static int test_speed = TEST_SPEED_DEF;
+static uint32_t refresh_setting = 0;  //0 = the fastest the brightness and bit depth allow
+static uint32_t max_refresh_hz;  //for the current brightness and bit depth, updated when they change
 
 static float brightness_value() {
     return brightness_levels[brightness_level] / 100.0f;
@@ -134,17 +139,18 @@ static void reset_options() {
     mp_level_timer = MP_LEVEL_TIMER_DEF;
 }
 
-//refresh depends on brightness and the minimum pulse: a fixed rate above the new limit becomes the limit
+//refresh depends on brightness and bit depth: a fixed rate above the new limit becomes the limit
 static void apply_display_settings() {
-    max_refresh_hz = display_max_refresh(brightness_value());
+    max_refresh_hz = display_max_refresh(brightness_value(), bit_depth);
     if (refresh_setting >= max_refresh_hz) refresh_setting = 0;
-    display_configure(brightness_value(), refresh_setting);
+    display_configure(brightness_value(), refresh_setting, bit_depth);
 }
 
 static void reset_display_options() {
     brightness_level = BRIGHTNESS_LEVEL_DEF;
     refresh_setting = 0;
-    test_speed = TEST_SPEED_DEF;
+    bit_depth = BIT_DEPTH_DEF;
+    // test_speed = TEST_SPEED_DEF;
     // display_reset_min_pulse();
     apply_display_settings();
 }
@@ -161,7 +167,7 @@ static void move_selection(int *cur_sel, int num_opts) {
     }
 }
 
-//display page: 0 - brightness, 1 - refresh rate, 2 - test speed, 3 - back, 4 - reset
+//display page: 0 - brightness, 1 - refresh rate, 2 - bit depth, 3 - back, 4 - reset
 //returns true to go back to the main options page
 static bool display_options_input(int *cur_sel) {
     move_selection(cur_sel, 5);
@@ -205,20 +211,32 @@ static bool display_options_input(int *cur_sel) {
             play_audio(PIECE_LOCK_SFX, true);
         } else {
             refresh_setting = next;
-            display_configure(brightness_value(), refresh_setting);
+            display_configure(brightness_value(), refresh_setting, bit_depth);
             play_audio(MOVE_SFX, true);
         }
     }
 
     if (*cur_sel == 2 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
-        int next = test_speed + (cur_inputs.right_edge ? 1 : -1);
-        if (next < 0 || next >= TEST_SPEEDS) {
+        int next = bit_depth + (cur_inputs.right_edge ? 1 : -1);
+        if (next < BIT_DEPTH_MIN || next > DISPLAY_MAX_BITS) {
             play_audio(PIECE_LOCK_SFX, true);
         } else {
-            test_speed = next;
+            bit_depth = next;
+            apply_display_settings();
             play_audio(MOVE_SFX, true);
         }
     }
+
+    //test speed adjustment, replaced by bit depth (speed stays at TEST_SPEED)
+    // if (*cur_sel == 2 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+    //     int next = test_speed + (cur_inputs.right_edge ? 1 : -1);
+    //     if (next < 0 || next >= TEST_SPEEDS) {
+    //         play_audio(PIECE_LOCK_SFX, true);
+    //     } else {
+    //         test_speed = next;
+    //         play_audio(MOVE_SFX, true);
+    //     }
+    // }
 
     //minimum pulse adjustment, replaced by the test speed (pulse stays at LSB_MIN_NS)
     //held left/right repeats, one clock cycle per step
@@ -317,7 +335,7 @@ void options_loop() {
     bool display_page = false;
     bool select_pending = false;
     uint32_t last_select_ms = 0;
-    max_refresh_hz = display_max_refresh(brightness_value());
+    max_refresh_hz = display_max_refresh(brightness_value(), bit_depth);
 
     render_options(cur_sel);
     fade(250, 1);
@@ -353,7 +371,7 @@ void options_loop() {
         if (display_page) {
             render_display_options(cur_sel, brightness_levels[brightness_level],
                                    refresh_setting ? refresh_setting : max_refresh_hz,
-                                   test_speeds[test_speed]);
+                                   bit_depth, TEST_SPEED);
         } else {
             render_options(cur_sel);
         }
@@ -472,6 +490,7 @@ int main() {
 
     pio_init();
     multicore_launch_core1(pio_loop);
+    apply_display_settings();  //the driver starts at 100% brightness
 
     init_inputs();
     init_audio();

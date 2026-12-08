@@ -295,21 +295,24 @@ void draw_text(const char *s, int x, int y, int justify, bool underline, bool ad
 }
 
 #if SHOW_FPS
-//right-aligned in the top right corner, `line` rows of text down, on a black backing (1 px border)
-//so the digits stay readable over the background
-static void draw_counter(uint32_t value, int line, uint8_t color) {
-    char text[4];
-    snprintf(text, sizeof(text), "%lu", value > 999 ? 999 : value);
+//right-aligned in the top right corner, `line` rows of text down, on a black backing exactly the
+//size of the digits shown so they stay readable over the background. Capped at max_digits nines.
+static void draw_counter(uint32_t value, int max_digits, int line, uint8_t color) {
+    uint32_t cap = 1;
+    for (int i = 0; i < max_digits; i++) cap *= 10;
 
-    int y0 = FRAME_HEIGHT - (FONT_HEIGHT + 1) * (line + 1);
+    char text[12];
+    snprintf(text, sizeof(text), "%lu", value >= cap ? cap - 1 : value);
+
+    int y0 = FRAME_HEIGHT - FONT_HEIGHT - (FONT_HEIGHT + 1) * line;
     int text_w = get_text_width(text);
-    for (int y = y0; y < y0 + FONT_HEIGHT + 1; y++) {
-        for (int x = FRAME_WIDTH - text_w - 1; x < FRAME_WIDTH; x++) {
+    for (int y = y0; y < y0 + FONT_HEIGHT; y++) {
+        for (int x = FRAME_WIDTH - text_w; x < FRAME_WIDTH; x++) {
             memset(framebuffer[y][x], 0, 3);
         }
     }
 
-    draw_text(text, FRAME_WIDTH, y0 + 1, 1, false, false, color);
+    draw_text(text, FRAME_WIDTH, y0, 1, false, false, color);
 }
 
 static void render_fps() {
@@ -329,12 +332,12 @@ static void render_fps() {
     }
 
 #if SHOW_FPS == 1
-    draw_counter(fps, 0, SELECTED_TEXT);
+    draw_counter(fps, 3, 0, SELECTED_TEXT);
 #elif SHOW_FPS == 2
-    draw_counter(refresh_hz, 0, SELECTED_TEXT);
+    draw_counter(refresh_hz, 4, 0, SELECTED_TEXT);
 #else
-    draw_counter(fps, 0, L_PIECE);
-    draw_counter(refresh_hz, 1, SELECTED_TEXT);
+    draw_counter(fps, 3, 0, L_PIECE);
+    draw_counter(refresh_hz, 4, 1, SELECTED_TEXT);
 #endif
 }
 #endif
@@ -431,7 +434,7 @@ void render_frame() {
         draw_text(text, 20, 4, 0, false, false, SELECTED_TEXT);
     }
 
-    if (game_paused) dim_screen(0.1);
+    if (game_paused) dim_screen(0.1f);
 }
 
 void render_main_menu(int cur_sel, bool mp_wait) {
@@ -556,11 +559,11 @@ static void draw_piece_row(int y, int offset) {
     }
 }
 
-//brightness_pct: percent of the default. speed: px/s of the fastest test row.
-void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz, int speed) {
+//brightness_pct: percent of the default. bits: planes per color. speed: px/s of the fastest test row.
+void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz, int bits, int speed) {
     //0 - brightness
     //1 - refresh rate
-    //2 - test speed
+    //2 - bit depth
     //3 - back
     //4 - reset
 
@@ -583,11 +586,18 @@ void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz
     else strcpy(text2, text);
     draw_text(text2, 62, 41, 1, false, false, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    draw_text("speed:", 2, 35, -1, false, false, I_PIECE);
-    snprintf(text, sizeof(text), "%d", speed);
+    draw_text("bit depth:", 2, 35, -1, false, false, I_PIECE);
+    snprintf(text, sizeof(text), "%d", bits);
     if (cur_sel == 2) snprintf(text2, sizeof(text2), "<%s>", text);
     else strcpy(text2, text);
     draw_text(text2, 62, 35, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+
+    //test speed in px/s, replaced by bit depth
+    // draw_text("speed:", 2, 35, -1, false, false, I_PIECE);
+    // snprintf(text, sizeof(text), "%d", speed);
+    // if (cur_sel == 2) snprintf(text2, sizeof(text2), "<%s>", text);
+    // else strcpy(text2, text);
+    // draw_text(text2, 62, 35, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
     //minimum pulse in ns, replaced by the test speed
     // draw_text("pulse:", 2, 35, -1, false, false, I_PIECE);
@@ -596,10 +606,10 @@ void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz
     // else strcpy(text2, text);
     // draw_text(text2, 62, 35, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    //grey ramp, one level brighter per column: if the left end's steps merge, go black or jump,
-    //the minimum pulse is shorter than the panel can show (most visible at low brightness)
+    //grey ramp, black to white: with gamma it should brighten evenly. If the left end's steps merge,
+    //go black or jump, the minimum pulse is shorter than the panel can show (most visible at low brightness)
     for (int y = 31; y <= 32; y++) {
-        for (int x = 0; x < FRAME_WIDTH; x++) memset(framebuffer[y][x], x, 3);
+        for (int x = 0; x < FRAME_WIDTH; x++) memset(framebuffer[y][x], x * 255 / (FRAME_WIDTH - 1), 3);
     }
 
     //motion test: rows at 1/8, 1/3 and all of `speed`, independent of refresh and frame rate.
