@@ -16,7 +16,7 @@
     .global SILENCE_DATA, SILENCE_DATA_END
     .type SILENCE_DATA, %object
 SILENCE_DATA:
-    .fill SILENCE_LENGTH, 1, 128
+    .fill SILENCE_LENGTH, 1, 0xFF  //mu-law 0
 SILENCE_DATA_END:
     .size SILENCE_DATA, . - SILENCE_DATA
 

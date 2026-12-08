@@ -2,37 +2,38 @@
 #include "hardware/pwm.h"
 #include "hardware/dma.h"
 #include "hardware/clocks.h"
+#include "hardware/sync.h"
 #include "sound.h"
 #include "audio_data.h"
 
 #define AUDIO_PIN 36
 #define SAMPLE_RATE 44100
 #define BUFFER_SIZE 256
-#define WRAP 255
+//PWM periods per sample: a carrier at 3x the sample rate (~132 kHz) is far easier to filter out,
+//and noise shaping across the periods moves rounding noise out of the audible band
+#define PWM_PER_SAMPLE 3
+#define BUFFER_WORDS (BUFFER_SIZE * PWM_PER_SAMPLE)
+//power-on ramp from 0 to the midpoint, so the speaker doesn't pop
+#define RAMP_US 100000
 
-//buffers that store processed audio
-static uint32_t audiobuffer[2][BUFFER_SIZE];
-//which buffer is currently being played by DMA
-static bool active_buffer = 0;
-
-//current position in audio file
-static int song_pos = 0;
-static int sfx_pos = 0;
+//buffers of PWM levels, one per DMA channel
+static uint32_t audiobuffer[2][BUFFER_WORDS];
+static int32_t mix[BUFFER_SIZE];
 
 int song_volume = SONG_VOLUME_DEFAULT;
 int sfx_volume = SFX_VOLUME_DEFAULT;
 bool song_paused = false;
 int song_choice = SONG_CHOICE_DEFAULT;
 
-//current audio track pointers and lengths
-static const uint8_t *curr_song = SILENCE_DATA;
-static const uint8_t *curr_sfx = SILENCE_DATA;
-static int curr_song_len = SILENCE_LENGTH;
-static int curr_sfx_len = SILENCE_LENGTH;
+typedef struct {
+    const uint8_t *data;
+    uint32_t len, pos;
+} stream_t;
 
-//DMA channel
-static int dma_chan;
-static dma_channel_config dma_config;
+//G.711 mu-law byte -> 16-bit sample, built at init
+static int16_t mulaw[256];
+
+static stream_t song;
 
 //start/end pointers: track lengths are only known at link time
 typedef struct {
@@ -72,118 +73,135 @@ static const audio_track sfx[] = {
     TRACK(GAME_WIN),
 };
 
+#define NUM_SFX (sizeof(sfx) / sizeof(sfx[0]))
+//one voice per sound effect: replaying an effect restarts its own voice and cuts it off,
+//while different effects play over each other
+static stream_t voices[NUM_SFX];
+
+static int dma_chan[2];
+static uint32_t pwm_period;
+//rounding error carried to the next PWM period, in 1/65536ths of a level
+static int32_t shape_err;
+
+//must match music/convert_audio.py
+static void init_mulaw() {
+    for (int byte = 0; byte < 256; byte++) {
+        const uint8_t b = ~byte;
+        const int32_t sample = ((((b & 0x0F) << 3) + 0x84) << ((b >> 4) & 7)) - 0x84;
+        mulaw[byte] = (b & 0x80) ? -sample : sample;
+    }
+}
+
+static void stream_start(stream_t *s, const audio_track *track) {
+    s->data = track->data;
+    s->len = track->end - track->data;
+    s->pos = 0;
+}
+
 //mix audio and fill the buffer. we produce packed 32-bit words:
 //low 16 bits -> channel A compare, high 16 bits -> channel B compare
 static void __not_in_flash_func(fill_audio_buffer)(int buffer_index) {
-    for (int i = 0; i < BUFFER_SIZE; i++) {
-        uint8_t song_sample = 128;
-        if (!song_paused) {
-            //get song sample (loop if needed)
-            song_sample = curr_song[song_pos];
-            song_pos = (song_pos + 1) % curr_song_len;
+    //16-bit sample * gain = PWM level offset in 1/65536ths, same loudness as the old 8-bit (s * vol) / 200
+    const int32_t song_gain = song_volume * pwm_period / 200;
+    const int32_t sfx_gain = sfx_volume * pwm_period / 200;
+
+    if (song_paused) {
+        for (int i = 0; i < BUFFER_SIZE; i++) mix[i] = 0;
+    } else {
+        for (int i = 0; i < BUFFER_SIZE; i++) {
+            mix[i] = mulaw[song.data[song.pos]] * song_gain;
+            if (++song.pos >= song.len) song.pos = 0;
         }
-
-        //get sfx sample if active
-        uint8_t sfx_sample = 128;  //default silence
-        if (curr_sfx != SILENCE_DATA && sfx_pos < curr_sfx_len) {
-            sfx_sample = curr_sfx[sfx_pos++];
-
-            //if SFX ended, switch to silence
-            if (sfx_pos >= curr_sfx_len) {
-                curr_sfx = SILENCE_DATA;
-                curr_sfx_len = SILENCE_LENGTH;
-                sfx_pos = 0;
-            }
-        }
-
-        //convert to signed -128..127
-        int song_s = (int)song_sample - 128;
-        int sfx_s  = (int)sfx_sample  - 128;
-
-        //apply volumes and mix
-        int mixed_s = (song_s * song_volume + sfx_s * sfx_volume) / (100 * 2);
-
-        //clamp
-        if (mixed_s < -128) mixed_s = -128;
-        if (mixed_s > 127)  mixed_s = 127;
-
-        //back to unsigned
-        uint8_t mixed = (uint8_t)(mixed_s + 128);
-
-        #if WRAP != 255
-        mixed = (uint16_t)mixed * WRAP / 255;
-        #endif
-
-        //pack into 32-bit: both halves equal so both channels follow sample
-        uint32_t word = ((uint32_t)mixed << 16) | (uint32_t)mixed;
-        audiobuffer[buffer_index][i] = word;
     }
+
+    for (uint32_t v = 1; v < NUM_SFX; v++) {
+        stream_t *voice = &voices[v];
+        uint32_t n = voice->len - voice->pos;
+        if (n > BUFFER_SIZE) n = BUFFER_SIZE;
+        const uint8_t *p = voice->data + voice->pos;
+        for (uint32_t i = 0; i < n; i++) mix[i] += mulaw[p[i]] * sfx_gain;
+        voice->pos += n;
+    }
+
+    //first-order noise shaping: each period's rounding error is added to the next period
+    const int32_t top = (int32_t)pwm_period << 16;
+    const int32_t mid = top / 2;
+    uint32_t *out = audiobuffer[buffer_index];
+    int32_t err = shape_err;
+    for (int i = 0; i < BUFFER_SIZE; i++) {
+        int32_t v = mid + mix[i];
+        if (v < 0) v = 0;
+        else if (v > top) v = top;
+        for (int k = 0; k < PWM_PER_SAMPLE; k++) {
+            const int32_t t = v + err;
+            int32_t level = (t + 0x8000) >> 16;
+            if (level < 0) level = 0;
+            else if (level > (int32_t)pwm_period) level = pwm_period;
+            err = t - (level << 16);
+            *out++ = ((uint32_t)level << 16) | (uint32_t)level;
+        }
+    }
+    shape_err = err;
 }
 
 static void init_audio_pwm() {
     gpio_set_function(AUDIO_PIN, GPIO_FUNC_PWM);
-    int slice_num = pwm_gpio_to_slice_num(AUDIO_PIN);
+    const uint slice_num = pwm_gpio_to_slice_num(AUDIO_PIN);
+    const uint chan = pwm_gpio_to_channel(AUDIO_PIN);
 
-    pwm_set_wrap(slice_num, WRAP);
+    const uint32_t per_sample = SAMPLE_RATE * PWM_PER_SAMPLE;
+    pwm_period = (clock_get_hz(clk_sys) + per_sample / 2) / per_sample;
 
-    //calculate clock divider for desired sample rate
-    uint32_t clk_sys_hz = clock_get_hz(clk_sys);
-    float clkdiv = (float)clk_sys_hz / ((float)SAMPLE_RATE * (WRAP + 1.0f));
-    pwm_set_clkdiv(slice_num, clkdiv);
-
-    //zero initial levels
-    pwm_set_chan_level(slice_num, pwm_gpio_to_channel(AUDIO_PIN), 0);
+    pwm_set_wrap(slice_num, pwm_period - 1);
+    pwm_set_clkdiv(slice_num, 1.0f);
+    pwm_set_chan_level(slice_num, chan, 0);
     pwm_set_enabled(slice_num, true);
+
+    const uint32_t mid = pwm_period / 2;
+    for (uint32_t level = 1; level <= mid; level++) {
+        pwm_set_chan_level(slice_num, chan, level);
+        busy_wait_us(RAMP_US / mid);
+    }
 }
 
-//DMA interrupt handler
-//fills the buffer that just finished playing
+//DMA interrupt handler: the other channel is already playing (chained),
+//so re-arm the one that finished and refill its buffer
 static void __not_in_flash_func(dma_audio_handler)() {
-    //clear interrupt
-    dma_channel_acknowledge_irq0(dma_chan);
-
-    //switch to the other buffer
-    active_buffer = !active_buffer;
-
-    dma_channel_set_read_addr(dma_chan, audiobuffer[active_buffer], true);
-    
-    //fill the buffer that just became available
-    fill_audio_buffer(!active_buffer);
+    for (int i = 0; i < 2; i++) {
+        if (!dma_channel_get_irq0_status(dma_chan[i])) continue;
+        dma_channel_acknowledge_irq0(dma_chan[i]);
+        dma_channel_set_read_addr(dma_chan[i], audiobuffer[i], false);
+        fill_audio_buffer(i);
+    }
 }
 
 static void init_audio_dma() {
-    //fill both buffers with initial audio
+    init_mulaw();
+    stream_start(&song, &songs[SILENCE_SONG]);
     fill_audio_buffer(0);
     fill_audio_buffer(1);
 
-    int slice_num = pwm_gpio_to_slice_num(AUDIO_PIN);
-    
-    //claim DMA channel
-    dma_chan = dma_claim_unused_channel(true);
-    
-    //configure DMA for PWM transfer
-    dma_config = dma_channel_get_default_config(dma_chan);
-    channel_config_set_transfer_data_size(&dma_config, DMA_SIZE_32);
-    channel_config_set_read_increment(&dma_config, true);
-    channel_config_set_write_increment(&dma_config, false);
-    channel_config_set_dreq(&dma_config, DREQ_PWM_WRAP0 + slice_num);
-    
-    //setup DMA completion interrupt
-    dma_channel_set_irq0_enabled(dma_chan, true);
+    const uint slice_num = pwm_gpio_to_slice_num(AUDIO_PIN);
+
+    dma_chan[0] = dma_claim_unused_channel(true);
+    dma_chan[1] = dma_claim_unused_channel(true);
+
+    for (int i = 0; i < 2; i++) {
+        dma_channel_config c = dma_channel_get_default_config(dma_chan[i]);
+        channel_config_set_transfer_data_size(&c, DMA_SIZE_32);
+        channel_config_set_read_increment(&c, true);
+        channel_config_set_write_increment(&c, false);
+        //one level per PWM period: the new level is latched at the next wrap
+        channel_config_set_dreq(&c, pwm_get_dreq(slice_num));
+        channel_config_set_chain_to(&c, dma_chan[!i]);
+        dma_channel_configure(dma_chan[i], &c, &pwm_hw->slice[slice_num].cc, audiobuffer[i], BUFFER_WORDS, false);
+        dma_channel_set_irq0_enabled(dma_chan[i], true);
+    }
+
     irq_set_exclusive_handler(DMA_IRQ_0, dma_audio_handler);
     irq_set_enabled(DMA_IRQ_0, true);
-    
-    //configure and start DMA with first buffer
-    dma_channel_configure(
-        dma_chan,
-        &dma_config,
-        &pwm_hw->slice[slice_num].cc,
-        audiobuffer[0],
-        BUFFER_SIZE,
-        true
-    );
-    
-    active_buffer = 0;
+
+    dma_channel_start(dma_chan[0]);
 }
 
 void init_audio() {
@@ -192,16 +210,18 @@ void init_audio() {
 }
 
 void play_audio(int id, int is_sfx) {
-    //reset position and set new audio
+    //the DMA IRQ mixes from these fields: change them all at once
+    const uint32_t irq = save_and_disable_interrupts();
     if (is_sfx) {
-        curr_sfx = sfx[id].data;
-        curr_sfx_len = sfx[id].end - sfx[id].data;
-        sfx_pos = 0;
+        if (id == SILENCE_SFX) {
+            for (uint32_t v = 0; v < NUM_SFX; v++) voices[v].pos = voices[v].len;
+        } else if (id > 0 && id < (int)NUM_SFX) {
+            stream_start(&voices[id], &sfx[id]);
+        }
     } else {
-        if (FAST_MODE && id > 1) id = SILENCE_SONG;
-
-        curr_song = songs[id].data;
-        curr_song_len = songs[id].end - songs[id].data;
-        song_pos = 0;
+        //FAST_MODE leaves out every song after THEMEA
+        if (id < 0 || id >= (int)(sizeof(songs) / sizeof(songs[0]))) id = SILENCE_SONG;
+        stream_start(&song, &songs[id]);
     }
+    restore_interrupts(irq);
 }

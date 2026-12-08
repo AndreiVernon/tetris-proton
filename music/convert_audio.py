@@ -1,6 +1,8 @@
 """Convert music/*.flac to the raw audio embedded by src/audio_data.S.
 
-Output: music/bin/<name>.bin, unsigned 8-bit mono 44.1 kHz.
+Output: music/bin/<name>.bin, G.711 mu-law mono 44.1 kHz, one byte per sample.
+mu-law steps are fine near zero and coarse near full scale, so quiet passages and fades
+keep detail that 8-bit linear loses.
 
 Every track is normalized to the same integrated loudness (ITU BS.1770, via pyloudnorm).
 BS.1770 needs at least one 400 ms block, so shorter clips are measured looped; looping
@@ -28,6 +30,21 @@ RATE = 44100
 BLOCK_S = 0.4  # BS.1770 gating block
 
 
+
+def mulaw_decode_table():
+    # G.711 mu-law expansion, must match src/sound.c
+    table = []
+    for byte in range(256):
+        b = ~byte & 0xFF
+        sample = ((((b & 0x0F) << 3) + 0x84) << ((b >> 4) & 7)) - 0x84
+        table.append(-sample if b & 0x80 else sample)
+    return np.array(table)
+
+
+MULAW = mulaw_decode_table()
+MULAW_MAX = MULAW.max()  # 32124: full scale is a little under 16-bit full scale
+
+
 def load_mono(path):
     data, rate = sf.read(path, dtype="float64", always_2d=True)
     mono = data.mean(axis=1)
@@ -46,7 +63,8 @@ def loudness(meter, x):
 
 def clip_err_db(y):
     # energy removed by clipping, relative to the signal
-    err = y - np.clip(y, -1.0, 127 / 128)
+    full = MULAW_MAX / 32768
+    err = y - np.clip(y, -full, full)
     e = np.sum(err**2)
     return 10 * np.log10(e / np.sum(y**2)) if e > 0 else float("-inf")
 
@@ -59,12 +77,19 @@ def longest_run(mask):
     return best
 
 
-def to_u8(x, rng):
-    # TPDF dither of +-1 LSB, 128 LSB = full scale
-    scaled = x * 128 + 128 + rng.random(len(x)) - rng.random(len(x))
-    rounded = np.round(scaled)
-    clipped = (rounded < 0) | (rounded > 255)
-    return np.clip(rounded, 0, 255).astype(np.uint8), clipped
+def mulaw_encode(x):
+    """Each sample becomes the code that decodes closest to it.
+    Returns the codes, which samples clipped, and the noise the encoding adds in dB of the signal."""
+    values, codes = np.unique(MULAW, return_index=True)
+    s = x * 32768
+    hi = np.clip(np.searchsorted(values, s), 1, len(values) - 1)
+    nearest = np.where(s - values[hi - 1] < values[hi] - s, hi - 1, hi)
+    decoded = values[nearest]
+    clipped = np.abs(s) > MULAW_MAX
+    unclipped = np.clip(s, -MULAW_MAX, MULAW_MAX)
+    noise = np.sum((decoded - unclipped) ** 2)
+    noise_db = 10 * np.log10(noise / np.sum(s**2)) if noise else float("-inf")
+    return codes[nearest].astype(np.uint8).tobytes(), clipped, noise_db
 
 
 def main():
@@ -72,7 +97,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("-t", "--target", type=float, default=-16.0, help="target loudness in LUFS (default -16)")
     parser.add_argument("-c", "--max-clip-err", type=float, default=-40.0,
-                        help="most clipping allowed, in dB of the track's energy (default -40; 8-bit noise is ~-33)")
+                        help="most clipping allowed, in dB of the track's energy (default -40)")
     parser.add_argument("-i", "--input", type=Path, default=here, help="folder of .flac files (default: this folder)")
     parser.add_argument("-o", "--output", type=Path, default=here / "bin", help="output folder (default: bin/)")
     args = parser.parse_args()
@@ -80,7 +105,7 @@ def main():
     args.output.mkdir(exist_ok=True)
     meter = pyln.Meter(RATE)
 
-    print(f"{'track':16} {'LUFS':>6} {'gain':>6} {'peak':>7}  {'clipped':>8} {'%':>7} {'run':>4} {'clip err':>9}")
+    print(f"{'track':16} {'LUFS':>6} {'gain':>6} {'peak':>7}  {'clipped':>8} {'%':>7} {'run':>4} {'clip err':>9} {'mu-law err':>10}")
     for path in sorted(args.input.glob("*.flac")):
         x = load_mono(path)
         lufs = loudness(meter, x)
@@ -91,22 +116,23 @@ def main():
             limited = True
         y = x * 10 ** (gain_db / 20)
 
-        # fixed seed per track so reconverting unchanged audio gives identical bytes
-        rng = np.random.default_rng(sum(path.stem.encode()))
-        out, clipped = to_u8(y, rng)
-        (args.output / f"{path.stem}.bin").write_bytes(out.tobytes())
+        codes, clipped, codec_db = mulaw_encode(y)
+        (args.output / f"{path.stem}.bin").write_bytes(codes)
 
-        peak_db = 20 * np.log10(np.max(np.abs(y)) * 128 / 127.5)
+        peak_db = 20 * np.log10(np.max(np.abs(y)) * 32768 / MULAW_MAX)
         n_clip = int(clipped.sum())
         print(
             f"{path.stem:16} {lufs:6.1f} {gain_db:+6.1f} {peak_db:+6.1f}dB"
             f"  {n_clip:8} {100 * n_clip / len(y):6.3f}% {longest_run(clipped):4} {clip_err_db(y):7.1f}dB"
-            + ("  (gain limited)" if limited else "")
+            f" {codec_db:8.1f}dB"
+            + ("  (gain limited)" if limited else ""),
+            flush=True,
         )
 
     print("\npeak: before clipping, relative to full scale")
     print("run: longest stretch of consecutive clipped samples")
     print("clip err: energy removed by clipping, relative to the track")
+    print("mu-law err: noise added by the mu-law encoding, relative to the track")
     print(f"gain limited: lowered from the target so clip err stays under {args.max_clip_err:g} dB")
     print("Clean the PlatformIO build before building: it does not notice changed .bin files")
 

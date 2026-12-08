@@ -11,7 +11,7 @@
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 
-//unsigned 8-bit mono 44.1 kHz samples, embedded from music/bin/ by audio_data.S
+//G.711 mu-law mono 44.1 kHz samples, embedded from music/bin/ by audio_data.S
 //each track spans NAME_DATA up to (not including) NAME_DATA_END
 #define AUDIO_TRACK(name) extern const uint8_t name##_DATA[], name##_DATA_END[];
 
