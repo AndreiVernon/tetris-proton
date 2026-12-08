@@ -295,36 +295,47 @@ void draw_text(const char *s, int x, int y, int justify, bool underline, bool ad
 }
 
 #if SHOW_FPS
-static void render_fps() {
-    static uint64_t window_start_us;
-    static uint32_t window_start_count, fps;
-    uint64_t now = time_us_64();
-
-#if SHOW_FPS == 2
-    uint32_t count = display_refresh_count();
-#else
-    static uint32_t count;
-    count++;
-#endif
-
-    if (now - window_start_us >= FPS_WINDOW_MS * 1000) {
-        fps = (count - window_start_count) * 1000000ull / (now - window_start_us);
-        window_start_count = count;
-        window_start_us = now;
-    }
-
+//right-aligned in the top right corner, `line` rows of text down, on a black backing (1 px border)
+//so the digits stay readable over the background
+static void draw_counter(uint32_t value, int line, uint8_t color) {
     char text[4];
-    snprintf(text, sizeof(text), "%lu", fps > 999 ? 999 : fps);
+    snprintf(text, sizeof(text), "%lu", value > 999 ? 999 : value);
 
-    //black backing (1 px border) so the digits stay readable over the background
+    int y0 = FRAME_HEIGHT - (FONT_HEIGHT + 1) * (line + 1);
     int text_w = get_text_width(text);
-    for (int y = FRAME_HEIGHT - FONT_HEIGHT - 1; y < FRAME_HEIGHT; y++) {
+    for (int y = y0; y < y0 + FONT_HEIGHT + 1; y++) {
         for (int x = FRAME_WIDTH - text_w - 1; x < FRAME_WIDTH; x++) {
             memset(framebuffer[y][x], 0, 3);
         }
     }
 
-    draw_text(text, FRAME_WIDTH, FRAME_HEIGHT - FONT_HEIGHT, 1, false, false, SELECTED_TEXT);
+    draw_text(text, FRAME_WIDTH, y0 + 1, 1, false, false, color);
+}
+
+static void render_fps() {
+    static uint64_t window_start_us;
+    static uint32_t frames, window_start_frames, window_start_refreshes, fps, refresh_hz;
+    uint64_t now = time_us_64();
+    uint32_t refreshes = display_refresh_count();
+
+    frames++;
+    if (now - window_start_us >= FPS_WINDOW_MS * 1000) {
+        uint64_t elapsed = now - window_start_us;
+        fps = (frames - window_start_frames) * 1000000ull / elapsed;
+        refresh_hz = (refreshes - window_start_refreshes) * 1000000ull / elapsed;
+        window_start_frames = frames;
+        window_start_refreshes = refreshes;
+        window_start_us = now;
+    }
+
+#if SHOW_FPS == 1
+    draw_counter(fps, 0, SELECTED_TEXT);
+#elif SHOW_FPS == 2
+    draw_counter(refresh_hz, 0, SELECTED_TEXT);
+#else
+    draw_counter(fps, 0, L_PIECE);
+    draw_counter(refresh_hz, 1, SELECTED_TEXT);
+#endif
 }
 #endif
 
@@ -427,12 +438,6 @@ void render_main_menu(int cur_sel, bool mp_wait) {
     //logo
     memcpy(framebuffer, title_background, sizeof(framebuffer));
 
-#if SHOW_GRADIENT_TEST
-    //each column is one level brighter than the last: the left end shows whether the
-    //shortest bit-planes light, the whole ramp whether the steps are even
-    for (int x = 0; x < FRAME_WIDTH; x++) memset(framebuffer[1][x], x, 3);
-#endif
-
     draw_text("singleplayer", 32, 23, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
     if (!mp_wait) draw_text("multiplayer", 32, 15, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
@@ -508,6 +513,106 @@ void render_options(int cur_sel) {
 
     draw_text("back", 32, 9, 0, false, cur_sel == 5, cur_sel == 5 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("reset", 32, 2, 0, false, cur_sel == 6, cur_sel == 6 ? SELECTED_TEXT : UNSELECTED_TEXT);
+}
+
+//draws a piece in its spawn rotation with its lowest, leftmost block at (x, y), clipped to the
+//panel; returns its width in px
+static int draw_piece_at(int shape, int x, int y) {
+    const int size = (shape == I_PIECE) ? 5 : (shape == O_PIECE) ? 2 : 3;
+    const uint8_t *mask = piece_masks[shape];
+
+    int min_x = size, max_x = 0, min_y = size;
+    for (int my = 0; my < size; my++) {
+        for (int mx = 0; mx < size; mx++) {
+            if (!mask[my * size + mx]) continue;
+            if (mx < min_x) min_x = mx;
+            if (mx > max_x) max_x = mx;
+            if (my < min_y) min_y = my;
+        }
+    }
+
+    for (int my = 0; my < size; my++) {
+        for (int mx = 0; mx < size; mx++) {
+            if (!mask[my * size + mx]) continue;
+            for (int p = 0; p < 4; p++) {
+                int fx = x + (mx - min_x) * 2 + (p & 1);
+                int fy = y + (my - min_y) * 2 + (p >> 1);
+                if (fx < 0 || fx >= FRAME_WIDTH || fy < 0 || fy >= FRAME_HEIGHT) continue;
+                set_pixel_color(framebuffer[fy][fx], shape, false);
+            }
+        }
+    }
+
+    return (max_x - min_x + 1) * 2;
+}
+
+//all seven pieces side by side, 64 px per repeat, scrolling right `offset` px and wrapping
+static void draw_piece_row(int y, int offset) {
+    for (int copy = -FRAME_WIDTH; copy <= 0; copy += FRAME_WIDTH) {
+        int x = offset + copy;
+        for (int shape = 0; shape < 7; shape++) {
+            x += draw_piece_at(shape, x, y) + 3;
+        }
+    }
+}
+
+//brightness_pct: percent of the default. speed: px/s of the fastest test row.
+void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz, int speed) {
+    //0 - brightness
+    //1 - refresh rate
+    //2 - test speed
+    //3 - back
+    //4 - reset
+
+    char text[32];
+    char text2[40];
+
+    display_clear();
+
+    draw_text("display", 32, 56, 0, true, false, O_PIECE);
+
+    draw_text("bright:", 2, 47, -1, false, false, I_PIECE);
+    snprintf(text, sizeof(text), "%d", brightness_pct);
+    if (cur_sel == 0) snprintf(text2, sizeof(text2), "<%s>", text);
+    else strcpy(text2, text);
+    draw_text(text2, 62, 47, 1, false, false, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+
+    draw_text("refresh:", 2, 41, -1, false, false, I_PIECE);
+    snprintf(text, sizeof(text), "%lu", refresh_hz);
+    if (cur_sel == 1) snprintf(text2, sizeof(text2), "<%s>", text);
+    else strcpy(text2, text);
+    draw_text(text2, 62, 41, 1, false, false, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+
+    draw_text("speed:", 2, 35, -1, false, false, I_PIECE);
+    snprintf(text, sizeof(text), "%d", speed);
+    if (cur_sel == 2) snprintf(text2, sizeof(text2), "<%s>", text);
+    else strcpy(text2, text);
+    draw_text(text2, 62, 35, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+
+    //minimum pulse in ns, replaced by the test speed
+    // draw_text("pulse:", 2, 35, -1, false, false, I_PIECE);
+    // snprintf(text, sizeof(text), "%lu", pulse_ns);
+    // if (cur_sel == 2) snprintf(text2, sizeof(text2), "<%s>", text);
+    // else strcpy(text2, text);
+    // draw_text(text2, 62, 35, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+
+    //grey ramp, one level brighter per column: if the left end's steps merge, go black or jump,
+    //the minimum pulse is shorter than the panel can show (most visible at low brightness)
+    for (int y = 31; y <= 32; y++) {
+        for (int x = 0; x < FRAME_WIDTH; x++) memset(framebuffer[y][x], x, 3);
+    }
+
+    //motion test: rows at 1/8, 1/3 and all of `speed`, independent of refresh and frame rate.
+    //Slower rates move the same speed in bigger, less frequent steps.
+    const uint64_t t = time_us_64();
+    static const int divisors[3] = {8, 3, 1};
+    for (int i = 0; i < 3; i++) {
+        int offset = (int)(t * (uint64_t)speed / (divisors[i] * 1000000ull) % FRAME_WIDTH);
+        draw_piece_row(26 - 6 * i, offset);
+    }
+
+    draw_text("back", 32, 8, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("reset", 32, 2, 0, false, cur_sel == 4, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp) {

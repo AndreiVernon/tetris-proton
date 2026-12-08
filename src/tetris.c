@@ -1181,7 +1181,7 @@ void game_loop() {
     if (multiplayer) mp_drain_rx();
 
     render_frame();
-    fade(200, 1);
+    fade(250, 1);
     sleep_ms(100);
 
     if (multiplayer) {

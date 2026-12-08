@@ -22,8 +22,8 @@ void main_menu_loop() {
 
     render_main_menu(cur_sel, false);
 
-    if (initial_boot) fade(2000, 1);
-    else fade(520, 1);
+    if (initial_boot) fade(2500, 1);
+    else fade(600, 1);
     initial_boot = false;
 
     if (song_choice != SILENCE_SONG) play_audio(TITLE_SONG, false);
@@ -103,6 +103,29 @@ void main_menu_loop() {
     play_audio(SILENCE_SONG, false);
 }
 
+#define DOUBLE_PRESS_MS 400  //two select presses this close together switch between the options pages
+
+//brightness in percent of the default
+static const uint16_t brightness_levels[] = {25, 35, 45, 55, 65, 75, 85, 100, 141, 200, 250};
+#define BRIGHTNESS_LEVELS ((int)(sizeof(brightness_levels) / sizeof(brightness_levels[0])))
+#define BRIGHTNESS_LEVEL_DEF 4  //65%
+//refresh rates offered below the fastest the brightness allows
+static const uint16_t refresh_rates[] = {30, 60, 120, 144, 240, 360, 480};
+#define REFRESH_RATES ((int)(sizeof(refresh_rates) / sizeof(refresh_rates[0])))
+//motion test speed: px/s of the fastest row
+static const uint16_t test_speeds[] = {15, 30, 60, 120, 240, 480, 960};
+#define TEST_SPEEDS ((int)(sizeof(test_speeds) / sizeof(test_speeds[0])))
+#define TEST_SPEED_DEF 3  //120 px/s
+
+static int brightness_level = BRIGHTNESS_LEVEL_DEF;
+static int test_speed = TEST_SPEED_DEF;
+static uint32_t refresh_setting = 0;  //0 = the fastest the brightness allows
+static uint32_t max_refresh_hz;  //for the current brightness and pulse, updated when they change
+
+static float brightness_value() {
+    return brightness_levels[brightness_level] / 100.0f;
+}
+
 static void reset_options() {
     song_choice = SONG_CHOICE_DEFAULT;
     hard_drop_dir = HARD_DROP_DIR_DEF;
@@ -111,104 +134,235 @@ static void reset_options() {
     mp_level_timer = MP_LEVEL_TIMER_DEF;
 }
 
+//refresh depends on brightness and the minimum pulse: a fixed rate above the new limit becomes the limit
+static void apply_display_settings() {
+    max_refresh_hz = display_max_refresh(brightness_value());
+    if (refresh_setting >= max_refresh_hz) refresh_setting = 0;
+    display_configure(brightness_value(), refresh_setting);
+}
+
+static void reset_display_options() {
+    brightness_level = BRIGHTNESS_LEVEL_DEF;
+    refresh_setting = 0;
+    test_speed = TEST_SPEED_DEF;
+    // display_reset_min_pulse();
+    apply_display_settings();
+}
+
+static void move_selection(int *cur_sel, int num_opts) {
+    if (cur_inputs.up) {
+        *cur_sel = (*cur_sel - 1 + num_opts) % num_opts;
+        play_audio(SWITCH_OPTION_SFX, true);
+    }
+
+    if (cur_inputs.down) {
+        *cur_sel = (*cur_sel + 1 + num_opts) % num_opts;
+        play_audio(SWITCH_OPTION_SFX, true);
+    }
+}
+
+//display page: 0 - brightness, 1 - refresh rate, 2 - test speed, 3 - back, 4 - reset
+//returns true to go back to the main options page
+static bool display_options_input(int *cur_sel) {
+    move_selection(cur_sel, 5);
+
+    if (*cur_sel == 0 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+        int next = brightness_level + (cur_inputs.right_edge ? 1 : -1);
+        if (next < 0 || next >= BRIGHTNESS_LEVELS) {
+            play_audio(PIECE_LOCK_SFX, true);
+        } else {
+            brightness_level = next;
+            apply_display_settings();
+            play_audio(MOVE_SFX, true);
+        }
+    }
+
+    if (*cur_sel == 1 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+        const uint32_t max_hz = max_refresh_hz;
+        const uint32_t cur = refresh_setting ? refresh_setting : max_hz;
+        uint32_t next = refresh_setting;
+
+        if (cur_inputs.right_edge && refresh_setting) {
+            next = 0;
+            for (int i = 0; i < REFRESH_RATES; i++) {
+                if (refresh_rates[i] > cur) {
+                    if (refresh_rates[i] < max_hz) next = refresh_rates[i];
+                    break;
+                }
+            }
+        }
+
+        if (cur_inputs.left_edge) {
+            for (int i = REFRESH_RATES - 1; i >= 0; i--) {
+                if (refresh_rates[i] < cur) {
+                    next = refresh_rates[i];
+                    break;
+                }
+            }
+        }
+
+        if (next == refresh_setting) {
+            play_audio(PIECE_LOCK_SFX, true);
+        } else {
+            refresh_setting = next;
+            display_configure(brightness_value(), refresh_setting);
+            play_audio(MOVE_SFX, true);
+        }
+    }
+
+    if (*cur_sel == 2 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+        int next = test_speed + (cur_inputs.right_edge ? 1 : -1);
+        if (next < 0 || next >= TEST_SPEEDS) {
+            play_audio(PIECE_LOCK_SFX, true);
+        } else {
+            test_speed = next;
+            play_audio(MOVE_SFX, true);
+        }
+    }
+
+    //minimum pulse adjustment, replaced by the test speed (pulse stays at LSB_MIN_NS)
+    //held left/right repeats, one clock cycle per step
+    // if (*cur_sel == 2 && (cur_inputs.left || cur_inputs.right)) {
+    //     if (display_step_min_pulse(cur_inputs.right ? 1 : -1)) {
+    //         apply_display_settings();
+    //         play_audio(MOVE_SFX, true);
+    //     } else {
+    //         play_audio(PIECE_LOCK_SFX, true);
+    //     }
+    // }
+
+    if (*cur_sel == 4 && (cur_inputs.a || cur_inputs.start)) {
+        reset_display_options();
+        play_audio(SELECT_OPTION_SFX, true);
+    }
+
+    if ((*cur_sel == 3 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
+        play_audio(SELECT_OPTION_SFX, true);
+        return true;
+    }
+
+    return false;
+}
+//main page: 0 - song, 1 - hard drop dir, 2 - starting level, 3 - goal (variable vs fixed),
+//4 - mp gravity time, 5 - back, 6 - reset
+//returns true to leave the options
+static bool main_options_input(int *cur_sel) {
+    move_selection(cur_sel, 7);
+    const int sel = *cur_sel;
+
+    //numerical adjustment
+    if (cur_inputs.left || cur_inputs.right) {
+        if (sel == 2) {
+            if (cur_inputs.left && start_level > 1) {
+                start_level--;
+                play_audio(MOVE_SFX, true);
+            } else if (cur_inputs.right && start_level < 15) {
+                start_level++;
+                play_audio(MOVE_SFX, true);
+            } else {
+                play_audio(PIECE_LOCK_SFX, true);
+            }
+        }
+
+        if (sel == 4) {
+            if (cur_inputs.left && mp_level_timer > 1) {
+                mp_level_timer--;
+                play_audio(MOVE_SFX, true);
+            } else if (cur_inputs.right && mp_level_timer < 41) {
+                mp_level_timer++;
+                play_audio(MOVE_SFX, true);
+            } else {
+                play_audio(PIECE_LOCK_SFX, true);
+            }
+        }
+    }
+
+    //specific options adjustment
+    if (cur_inputs.left_edge || cur_inputs.right_edge) {
+        if (sel == 0) {
+            if (cur_inputs.left_edge) song_choice = (song_choice - 1 + 4) % 4;
+            if (cur_inputs.right_edge) song_choice = (song_choice + 1 + 4) % 4;
+            play_audio(song_choice, false);
+        }
+
+        if (sel == 1) {
+            hard_drop_dir = !hard_drop_dir;
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (sel == 3) {
+            fixed_level_system = !fixed_level_system;
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+    }
+
+    if (sel == 6 && (cur_inputs.a || cur_inputs.start)) {
+        int prev_song = song_choice;
+        reset_options();
+        if (song_choice != prev_song) play_audio(song_choice, false);
+        play_audio(SELECT_OPTION_SFX, true);
+    }
+
+    //go back
+    if ((sel == 5 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
+        play_audio(SELECT_OPTION_SFX, true);
+        return true;
+    }
+
+    return false;
+}
+
 void options_loop() {
     int cur_sel = 0;
-    int NUM_OPTS = 7;
-
-    //0 - song
-    //1 - hard drop dir
-    //2 - starting level
-    //3 - goal (variable vs fixed)
-    //4 - mp gravity time
-    //5 - back
-    //6 - reset
+    bool display_page = false;
+    bool select_pending = false;
+    uint32_t last_select_ms = 0;
+    max_refresh_hz = display_max_refresh(brightness_value());
 
     render_options(cur_sel);
-    fade(200, 1);
+    fade(250, 1);
 
     play_audio(song_choice, false);
 
     while (1) {
         get_inputs();
 
-        if (cur_inputs.up) {
-            cur_sel = (cur_sel - 1 + NUM_OPTS) % NUM_OPTS;
-            play_audio(SWITCH_OPTION_SFX, true);
-        }
-
-        if (cur_inputs.down) {
-            cur_sel = (cur_sel + 1 + NUM_OPTS) % NUM_OPTS;
-            play_audio(SWITCH_OPTION_SFX, true);
-        }
-
-        //numerical adjustment
-        if (cur_inputs.left || cur_inputs.right) {
-            if (cur_sel == 2) {
-                if (cur_inputs.left && start_level > 1) {
-                    start_level--;
-                    play_audio(MOVE_SFX, true);
-                } else if (cur_inputs.right && start_level < 15) {
-                    start_level++;
-                    play_audio(MOVE_SFX, true);
-                } else {
-                    play_audio(PIECE_LOCK_SFX, true);
-                }
-            }
-
-            if (cur_sel == 4) {
-                if (cur_inputs.left && mp_level_timer > 1) {
-                    mp_level_timer--;
-                    play_audio(MOVE_SFX, true);
-                } else if (cur_inputs.right && mp_level_timer < 41) {
-                    mp_level_timer++;
-                    play_audio(MOVE_SFX, true);
-                } else {
-                    play_audio(PIECE_LOCK_SFX, true);
-                }
-                
+        //two select presses in a row switch between the main and display pages
+        if (cur_inputs.select) {
+            uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+            if (select_pending && now_ms - last_select_ms <= DOUBLE_PRESS_MS) {
+                display_page = !display_page;
+                cur_sel = 0;
+                select_pending = false;
+                play_audio(CLEAR4_SFX, true);
+            } else {
+                select_pending = true;
+                last_select_ms = now_ms;
             }
         }
 
-        //specific options adjustment
-        if (cur_inputs.left_edge || cur_inputs.right_edge) {
-            if (cur_sel == 0) {
-                if (cur_inputs.left_edge) song_choice = (song_choice - 1 + 4) % 4;
-                if (cur_inputs.right_edge) song_choice = (song_choice + 1 + 4) % 4;
-                play_audio(song_choice, false);
+        if (display_page) {
+            if (display_options_input(&cur_sel)) {
+                display_page = false;
+                cur_sel = 0;
             }
-
-            if (cur_sel == 1) {
-                hard_drop_dir = !hard_drop_dir;
-                play_audio(SWITCH_OPTION_SFX, true);
-            }
-
-            if (cur_sel == 3) {
-                fixed_level_system = !fixed_level_system;
-                play_audio(SWITCH_OPTION_SFX, true);
-            }
-        }
-
-        if (cur_sel == 6 && (cur_inputs.a || cur_inputs.start)) {
-            int prev_song = song_choice;
-            reset_options();
-            if (song_choice != prev_song) play_audio(song_choice, false);
-            play_audio(SELECT_OPTION_SFX, true);
-        }
-
-        //go back
-        if ((cur_sel == 5 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
-            play_audio(SELECT_OPTION_SFX, true);
+        } else if (main_options_input(&cur_sel)) {
             break;
         }
 
-        render_options(cur_sel);
+        if (display_page) {
+            render_display_options(cur_sel, brightness_levels[brightness_level],
+                                   refresh_setting ? refresh_setting : max_refresh_hz,
+                                   test_speeds[test_speed]);
+        } else {
+            render_options(cur_sel);
+        }
         wait_and_push_frame();
     }
 
     play_audio(SILENCE_SONG, false);
     cur_screen = title_screen;
 }
-
 void game_over_loop() {
     int cur_sel = 0;
     int NUM_OPTS = 2;
@@ -227,7 +381,7 @@ void game_over_loop() {
     //1 quit
     
     render_game_over(cur_sel, false, game_was_mp);
-    fade(200, 1);
+    fade(250, 1);
 
     if (song_choice != SILENCE_SONG) play_audio(ENDING_SONG, false);
 
@@ -343,7 +497,7 @@ int main() {
                 break;
         }
 
-        fade(280, 0);
+        fade(320, 0);
     }
 
     return 0;

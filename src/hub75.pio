@@ -8,13 +8,20 @@
 .side_set 1                 ; CLK
 
 ; OUT pins (6): R1, G1, B1, R2, G2, B2
-; Autopull at 30 bits: 5 pixels of 6 bits per word, top 2 bits unused.
-; y holds pixels per row - 1, loaded at init.
+; One byte per pixel (pin bits in the low 6), 4 pixels per word, 16 words per row.
+; Rising edges (side 1) clock each pixel in. Autopull at 30 bits drops the last byte's top
+; 2 bits, which leaves room for the loop jump without an extra cycle.
 .wrap_target
-    mov x, y            side 0
-pixel:
+    set x, 15           side 0
+word:
     out pins, 6         side 0
-    jmp x-- pixel       side 1  ; rising edge clocks the pixel in
+    out null, 2         side 1
+    out pins, 6         side 0
+    out null, 2         side 1
+    out pins, 6         side 0
+    out null, 2         side 1
+    out pins, 6         side 0
+    jmp x-- word        side 1
     irq set 0           side 0
     wait 1 irq 1        side 0
 .wrap
@@ -24,9 +31,10 @@ pixel:
 .side_set 1                 ; OE, active low
 
 ; OUT pins (6): GPIO 8-13 = C, E, B, D, LAT, A
-; Two words per row-plane, autopull at 32:
+; Three words per row-plane, autopull at 32:
 ;   word A: [5:0] address with LAT high, [11:6] address with LAT low, [31:12] settle cycles - 1
-;   word B: [15:0] lit cycles - 1, [31:16] dark cycles - 1
+;   word B: lit cycles - 1
+;   word C: dark cycles - 1
 .wrap_target
     wait 1 irq 0        side 1
     out pins, 6         side 1 [7]  ; new address, LAT high for 8 cycles
@@ -35,10 +43,10 @@ pixel:
     out x, 20           side 1
 settle:
     jmp x-- settle      side 1      ; let the row drivers switch before lighting
-    out x, 16           side 1
+    out x, 32           side 1
 lit:
     jmp x-- lit         side 0
-    out x, 16           side 1
+    out x, 32           side 1
 dark:
     jmp x-- dark        side 1      ; padding that sets the overall brightness
 .wrap

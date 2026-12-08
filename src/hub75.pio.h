@@ -13,23 +13,29 @@
 // ---------- //
 
 #define hub75_data_wrap_target 0
-#define hub75_data_wrap 4
+#define hub75_data_wrap 10
 #define hub75_data_pio_version 0
 
 static const uint16_t hub75_data_program_instructions[] = {
             //     .wrap_target
-    0xa022, //  0: mov    x, y            side 0
+    0xe02f, //  0: set    x, 15           side 0
     0x6006, //  1: out    pins, 6         side 0
-    0x1041, //  2: jmp    x--, 1          side 1
-    0xc000, //  3: irq    nowait 0        side 0
-    0x20c1, //  4: wait   1 irq, 1        side 0
+    0x7062, //  2: out    null, 2         side 1
+    0x6006, //  3: out    pins, 6         side 0
+    0x7062, //  4: out    null, 2         side 1
+    0x6006, //  5: out    pins, 6         side 0
+    0x7062, //  6: out    null, 2         side 1
+    0x6006, //  7: out    pins, 6         side 0
+    0x1041, //  8: jmp    x--, 1          side 1
+    0xc000, //  9: irq    nowait 0        side 0
+    0x20c1, // 10: wait   1 irq, 1        side 0
             //     .wrap
 };
 
 #if !PICO_NO_HARDWARE
 static const struct pio_program hub75_data_program = {
     .instructions = hub75_data_program_instructions,
-    .length = 5,
+    .length = 11,
     .origin = -1,
     .pio_version = hub75_data_pio_version,
 #if PICO_PIO_VERSION > 0
@@ -61,9 +67,9 @@ static const uint16_t hub75_row_program_instructions[] = {
     0xd001, //  3: irq    nowait 1        side 1
     0x7034, //  4: out    x, 20           side 1
     0x1045, //  5: jmp    x--, 5          side 1
-    0x7030, //  6: out    x, 16           side 1
+    0x7020, //  6: out    x, 32           side 1
     0x0047, //  7: jmp    x--, 7          side 0
-    0x7030, //  8: out    x, 16           side 1
+    0x7020, //  8: out    x, 32           side 1
     0x1049, //  9: jmp    x--, 9          side 1
             //     .wrap
 };
