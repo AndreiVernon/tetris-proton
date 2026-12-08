@@ -100,10 +100,10 @@ static void mp_on_uart_irq() {
                 break;
 
             case mp_msg_game_over:
+				//first result wins: a late quit can't overwrite a win, and a simultaneous loss stays a loss
+				if (!multiplayer || game_over != 0) break;
 				if (arg == 0) game_over = -1;
-				if (arg == 2 && multiplayer) {
-					game_over = 2;
-				}
+				if (arg == 2) game_over = 2;
                 break;
 
 			case mp_msg_pause:

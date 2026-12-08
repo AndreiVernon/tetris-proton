@@ -1,5 +1,5 @@
 bugs to fix:
--soft drop is broken at higher levels
+X-soft drop is broken at higher levels
 
 new features (stretch):
 -if both consoles game over at the same time, decide winner based on in game time at which they died

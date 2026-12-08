@@ -3,7 +3,7 @@
 
 //playfield dims
 #define M_WIDTH 10
-#define M_HEIGHT 23  //+1 for 5 large I piece
+#define M_HEIGHT 28  //20 visible rows + buffer zone
 
 #define I_PIECE 0
 #define O_PIECE 1

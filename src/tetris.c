@@ -11,17 +11,17 @@
 #include "sound.h"
 #include "multiplayer.h"
 
-#define DISCONNECT_CHECK_GAP 4 //check for connection presence every x frames
+#define DISCONNECT_CHECK_MS 80  //check for connection presence every x ms
 
-#define GENERATION_DELAY 0.1    //in s
-#define MP_LEVEL_TIMER_DEF 20        //how long it takes to increase level by 1 in multiplayer
+#define GENERATION_DELAY 0.1  //in s
+#define MP_LEVEL_TIMER_DEF 20  //how long it takes to increase level by 1 in multiplayer
 #define GRAVITY_INCREASE 0.007
-#define GRAVITY_SOFT_MULT 20    //how much soft drop multiplies gravity by
+#define GRAVITY_SOFT_MULT 20  //how much soft drop multiplies gravity by
 
 #define LINES_PER_LEVEL 5
 #define FIXED_LINES_PER_LEVEL 8
 
-#define LOCK_DOWN_TIMER 0.5     //in s
+#define LOCK_DOWN_TIMER 0.5  //in s
 #define LOCK_RESET_LIMIT 15
 
 uint8_t matrix[M_HEIGHT][M_WIDTH] = {0};
@@ -31,44 +31,43 @@ uint32_t level = 1;
 int total_lines_cleared = 0;
 int total_lines_sent = 0;
 int total_lines_rcvd = 0;
-double gravity = 1; //secs to fall one row
-volatile int game_over = 0; //1 = lose, -1 = win, 2 = quit
+double gravity = 1;  //secs to fall one row
+volatile int game_over = 0;  //1 = lose, -1 = win, 2 = quit
 
-Piece active_piece = {0};       //currently active piece
-Piece ghost_piece = {0};        //ghost piece / shadow of active piece
+Piece active_piece = {0};  //currently active piece
+Piece ghost_piece = {0};  //ghost piece / shadow of active piece
 
-int held_piece_shape = INACTIVE;      //shape of held piece
-bool hold_avail = true;         //can hold piece
+int held_piece_shape = INACTIVE;  //shape of held piece
+bool hold_avail = true;  //can hold piece
 
-int rand_bag[14] = {0};         //bag of upcoming pieces
-int rand_bag_loc = 0;           //index of bag
+int rand_bag[14] = {0};  //bag of upcoming pieces
+int rand_bag_loc = 0;  //index of bag
 
 GamePhase cur_phase = GENERATION;
 
-int frame_timer;
-bool game_paused = false; //1 = pause, 2 = mp connection lost, 3 = mp connection just lost
+bool game_paused = false;  //1 = pause, 2 = mp connection lost, 3 = mp connection just lost
 
-uint32_t game_start_time;   //in ms
+uint32_t game_start_time;  //in ms
 uint32_t game_paused_time;  //in ms
-int final_time; //in s
+int final_time;  //in s
 
-int generation_timer_flag = -1;     //-1 = not armed, 0 = armed, 1 = fired
+volatile int generation_timer_flag = -1;  //-1 = not armed, 0 = armed, 1 = fired
 repeating_timer_t generation_timer = {0};
 
-int gravity_timer_flag = -1;     //-1 = not armed, 0 = normal, 1 = soft drop
-int gravity_count = 0;
-repeating_timer_t gravity_timer = {0};
+bool gravity_armed = false;
 bool soft_drop_active = false;
+uint64_t last_drop_time_us = 0;
 
-int lock_timer_flag = -1;     //-1 = not armed, 0 = armed, 1 = fired
+volatile int lock_timer_flag = -1;  //-1 = not armed, 0 = armed, 1 = fired
 repeating_timer_t lock_timer = {0};
-int lock_reset_count = 0;     //number of times lock timer has been reset
-int lowest_height_reached = M_HEIGHT;
+int lock_reset_count = 0;  //moves/rotations used since the piece first landed on its lowest row
+bool has_landed = false;  //piece has touched a surface since reaching its lowest row
+int lowest_height_reached = M_HEIGHT;  //lowest matrix row any block of the piece has reached
 
 bool multiplayer = false;
-volatile int garbage_queue = 0;   //neg is receiving, pos is sending
+volatile int garbage_queue = 0;  //neg is receiving, pos is sending
 
-int cur_sel = 0; //for pause menu
+int cur_sel = 0;  //for pause menu
 
 int mp_level_timer = MP_LEVEL_TIMER_DEF;
 int mp_level_timer_effective = MP_LEVEL_TIMER_DEF;
@@ -76,15 +75,12 @@ int start_level = 3;
 int start_level_effective;
 bool fixed_level_system = true;
 
-//flag set when the active piece was rotated at least once since spawn
-bool active_piece_was_rotated = false;
 //back-to-back active flag
 bool back_to_back_active = false;
 //combo counter: -1 means no active combo streak
 int combo_counter = -1;
 bool active_piece_last_action_was_rotate = false;
-int last_rotation_dx = 0; //last rotation wallkick delta x (post-rotation x - pre-rotation x)
-int last_rotation_dy = 0; //last rotation wallkick delta y
+int last_kick_index = 0;  //wall kick test (0-4) used by the last successful rotation
 
 volatile bool in_game = false;
 int game_connected = true;
@@ -182,9 +178,7 @@ void reset_game() {
     generation_timer_flag = -1;
     memset(&generation_timer, 0, sizeof(generation_timer));
 
-    gravity_timer_flag = -1;
-    gravity_count = 0;
-    memset(&gravity_timer, 0, sizeof(gravity_timer));
+    gravity_armed = false;
     soft_drop_active = false;
 
     lock_timer_flag = -1;
@@ -216,7 +210,7 @@ bool is_colliding(bool ghost) {
             //check every active block in piece mask
             if (cur_piece.mask[y * cur_piece.size + x]) {
                 //check for oob
-                if (cur_piece.x + x < 0 || cur_piece.x + x >= M_WIDTH || cur_piece.y + y < 0 || cur_piece.y + y >= M_HEIGHT+5)
+                if (cur_piece.x + x < 0 || cur_piece.x + x >= M_WIDTH || cur_piece.y + y < 0 || cur_piece.y + y >= M_HEIGHT)
                     return true;
 
                 //check for collision
@@ -227,6 +221,18 @@ bool is_colliding(bool ghost) {
     }
 
     return false;
+}
+
+//lowest matrix row occupied by the active piece
+//(the piece's y is its mask origin, which shifts relative to the blocks when rotating)
+int piece_bottom_row() {
+    for (int y = 0; y < active_piece.size; y++) {
+        for (int x = 0; x < active_piece.size; x++) {
+            if (active_piece.mask[y * active_piece.size + x]) return active_piece.y + y;
+        }
+    }
+
+    return active_piece.y;
 }
 
 //locks location of the piece and adds to playfield
@@ -294,17 +300,31 @@ void gen_rand_bag(bool second_half) {
     }
 }
 
+int next_from_bag() {
+    int shape = rand_bag[rand_bag_loc++];
+
+    //got to end of current bag
+    if (rand_bag_loc >= 7) {
+        //move second half pieces to first half
+        for (int i = 0; i < 7; i++) {
+            rand_bag[i] = rand_bag[i+7];
+        }
+
+        rand_bag_loc = 0;
+        gen_rand_bag(true);
+    }
+
+    return shape;
+}
+
 //place new tetrimino
+//new_shape: INACTIVE = take from bag, otherwise a piece swapped out of hold
 void spawn_piece(int new_shape) {
-    //default
-    if (new_shape == -1) active_piece.shape = rand_bag[rand_bag_loc++];
-    //called by hold_piece
-    else active_piece.shape = new_shape;
+    active_piece.shape = (new_shape == INACTIVE) ? next_from_bag() : new_shape;
 
     active_piece.rotation = 0;
-    active_piece_was_rotated = false;
     active_piece_last_action_was_rotate = false;
-    last_rotation_dx = last_rotation_dy = 0;
+    last_kick_index = 0;
 
     //I piece is 5x5
     if (active_piece.shape == I_PIECE) {
@@ -324,21 +344,12 @@ void spawn_piece(int new_shape) {
     //get shape mask
     memcpy(active_piece.mask, piece_masks[active_piece.shape], active_piece.size * active_piece.size);
 
-    //got to end of current bag
-    if (rand_bag_loc >= 7) {
-        //move second half pieces to first half
-        for (int i = 0; i < 7; i++) {
-            rand_bag[i] = rand_bag[i+7];
-        }
+    //block out; only ever set, so a win/quit from the other console isn't overwritten
+    if (is_colliding(false)) game_over = 1;
 
-        rand_bag_loc = 0;
-        gen_rand_bag(true);
-    }
-
-    //game over check
-    game_over = is_colliding(false);
-
-    lowest_height_reached = active_piece.y;
+    lowest_height_reached = piece_bottom_row();
+    lock_reset_count = 0;
+    has_landed = false;
 }
 
 //move piece left or right
@@ -354,6 +365,7 @@ bool move(bool dir) {
         return false;
     }
 
+    active_piece_last_action_was_rotate = false;
     play_audio(MOVE_SFX, true);
     return true;
 }
@@ -393,48 +405,33 @@ bool rotate(bool cw) {
     int rotation_target = (active_piece.rotation + (cw ? 1 : -1) + 4) % 4;
     int x_old = active_piece.x;
     int y_old = active_piece.y;
-    bool success = false;
+    int table_index = active_piece.rotation*2 + cw;
 
-    //add piece offsets
-    if (active_piece.shape == I_PIECE) {
-        int table_index = active_piece.rotation*2 + cw;
+    //try each wall kick in order
+    int kick;
+    for (kick = 0; kick < 5; kick++) {
+        if (active_piece.shape == I_PIECE) {
+            active_piece.x = x_old + rotate_offset_data_i_base[table_index][0] + rotate_offset_data_i_arika[table_index][kick][0];
+            active_piece.y = y_old + rotate_offset_data_i_base[table_index][1] + rotate_offset_data_i_arika[table_index][kick][1];
+        } else {
+            active_piece.x = x_old + rotate_offset_data[active_piece.rotation][kick][0] - rotate_offset_data[rotation_target][kick][0];
+            active_piece.y = y_old + rotate_offset_data[active_piece.rotation][kick][1] - rotate_offset_data[rotation_target][kick][1];
+        }
 
-        for (int i = 0; i < 5; i++) {
-            active_piece.x = x_old + rotate_offset_data_i_base[table_index][0] + rotate_offset_data_i_arika[table_index][i][0];
-            active_piece.y = y_old + rotate_offset_data_i_base[table_index][1] + rotate_offset_data_i_arika[table_index][i][1];
-            
-            if (!is_colliding(false)) {
-                success = true;
-                break;
-            }
-        }
-    } else {
-        for (int i = 0; i < 5; i++) {
-            active_piece.x = x_old + rotate_offset_data[active_piece.rotation][i][0] - rotate_offset_data[rotation_target][i][0];
-            active_piece.y = y_old + rotate_offset_data[active_piece.rotation][i][1] - rotate_offset_data[rotation_target][i][1];
-            
-            if (!is_colliding(false)) {
-                success = true;
-                break;
-            }
-        }
+        if (!is_colliding(false)) break;
     }
 
     //if nothing worked, undo
-    if (!success) {
+    if (kick == 5) {
         active_piece.x = x_old;
         active_piece.y = y_old;
         memcpy(active_piece.mask, mask_old, sizeof(active_piece.mask));
         return false;
     }
 
-    //if succeeded, set new rotation state
     active_piece.rotation = rotation_target;
-
-    last_rotation_dx = active_piece.x - x_old; //record kick delta x
-    last_rotation_dy = active_piece.y - y_old; //record kick delta y
+    last_kick_index = kick;
     active_piece_last_action_was_rotate = true;
-    active_piece_was_rotated = true;
 
     play_audio(ROTATE_SFX, true);
     return true;
@@ -461,7 +458,10 @@ void hard_drop(bool ghost) {
     
     if (!ghost) {
         int score_add = 2 * (temp - piece_sel->y);
-        if (score_add > 0) score += score_add;
+        if (score_add > 0) {
+            score += score_add;
+            active_piece_last_action_was_rotate = false;
+        }
     }
 }
 
@@ -484,10 +484,6 @@ void hold_piece() {
 
     //if originally held piece is INACTIVE (-1), new piece will come from bag
     active_piece.shape = temp;
-
-    active_piece_was_rotated = false;
-    active_piece_last_action_was_rotate = false;
-    last_rotation_dx = last_rotation_dy = 0;
 }
 
 //shifts every line above `row` by amount
@@ -557,27 +553,31 @@ int check_lines() {
 }
 
 //drop piece slowly
-//returns true if piece ended up colliding
-bool drop_piece(int drop_count) {
-    int dropped;
-    bool ret = false;
+//returns number of rows actually dropped
+int drop_piece(int drop_count) {
+    int dropped = 0;
 
-    for (dropped = 0; dropped < drop_count; dropped++) {
+    while (dropped < drop_count) {
         active_piece.y--;
 
         if (is_colliding(false)) {
             active_piece.y++;
-            ret = true;
             break;
         }
+
+        dropped++;
     }
 
-    if (active_piece.y < lowest_height_reached) {
+    if (dropped > 0) active_piece_last_action_was_rotate = false;
+
+    //falling below the lowest row yet reached gives a fresh set of lock down moves
+    if (piece_bottom_row() < lowest_height_reached) {
+        lowest_height_reached = piece_bottom_row();
         lock_reset_count = 0;
-        lowest_height_reached = active_piece.y;
+        has_landed = false;
     }
-    
-    return ret;
+
+    return dropped;
 }
 
 //add garbage to matrix
@@ -622,7 +622,7 @@ void send_garbage(int amount) {
 
 //callback function for add_repeating_timer calls
 bool oneshot_cb(repeating_timer_t *rt) {
-    int *flag = (int *) rt->user_data;
+    volatile int *flag = (volatile int *) rt->user_data;
     *flag = 1; //fired
 
     //oneshot
@@ -635,16 +635,17 @@ void cancel_generation_timer() {
 }
 
 void update_generation() {
-    //hold piece
+    //initial hold: the incoming piece goes into hold, not the empty slot
     if (cur_inputs.hold && hold_avail) {
         cancel_generation_timer();
+        if (active_piece.shape == INACTIVE) active_piece.shape = next_from_bag();
         hold_piece();
     }
 
     //arm timer
     if (generation_timer_flag == -1) {
         generation_timer_flag = 0;
-        add_repeating_timer_ms(GENERATION_DELAY * 1000, oneshot_cb, &generation_timer_flag, &generation_timer);
+        add_repeating_timer_ms(GENERATION_DELAY * 1000, oneshot_cb, (void *)&generation_timer_flag, &generation_timer);
     }
 
     //timer has fired, now disarm
@@ -662,36 +663,18 @@ void update_generation() {
     }
 }
 
-//callback function specifically for gravity timer calls
-bool gravity_cb(repeating_timer_t *rt) {
-    int *flag = (int *) rt->user_data;
-    *flag += 1; //fired
-
-    if (gravity_timer_flag == 1) {
-        play_audio(SOFT_DROP_SFX, true);
-        score++;
-    }
-
-    //repeating
-    return true;
-}
-
 void cancel_gravity() {
-    cancel_repeating_timer(&gravity_timer);
-    gravity_timer_flag = -1;
+    gravity_armed = false;
 }
 
 void update_falling() {
+    uint64_t now = to_us_since_boot(get_absolute_time());
 
-    //soft drop no longer pressed
-    if (gravity_timer_flag == 1 && !cur_inputs.soft_drop) {
-        cancel_gravity();
-    }
-
-    if (gravity_timer_flag == -1) {
-        //arm timer
-        gravity_timer_flag = 0;
-        add_repeating_timer_ms(gravity * 1000, gravity_cb, &gravity_count, &gravity_timer);
+    //(re)start the drop interval on entry and whenever soft drop is pressed or released
+    if (!gravity_armed || cur_inputs.soft_drop != soft_drop_active) {
+        gravity_armed = true;
+        soft_drop_active = cur_inputs.soft_drop;
+        last_drop_time_us = now;
     }
 
     //hold piece
@@ -712,16 +695,10 @@ void update_falling() {
         return;
     }
 
-    //soft drop
-    if (cur_inputs.soft_drop && gravity_timer_flag != 1) {
-        cancel_gravity();
-        add_repeating_timer_ms(gravity * 1000 / GRAVITY_SOFT_MULT, gravity_cb, &gravity_count, &gravity_timer);
-        gravity_timer_flag = 1;
-    }
-
     //movement
+    //once landed, moves in the air (e.g. after being lifted by a kick) use up lock down moves too
     if (cur_inputs.left || cur_inputs.right) {
-        move(cur_inputs.right);
+        if (move(cur_inputs.right) && has_landed) lock_reset_count++;
 
         //consume
         cur_inputs.left = false;
@@ -731,7 +708,7 @@ void update_falling() {
     //rotation
     if (cur_inputs.rot_left || cur_inputs.rot_right) {
         //cw = true for rightwards rot
-        rotate(cur_inputs.rot_right);
+        if (rotate(cur_inputs.rot_right) && has_landed) lock_reset_count++;
 
         //consume
         cur_inputs.rot_left = false;
@@ -739,25 +716,28 @@ void update_falling() {
     }
 
     //perform inputs before applying gravity so game feels more responsive
-    if (gravity_count >= 1) {
-        int drop_count = gravity_count;
+    uint64_t interval_us = gravity * 1000000 / (soft_drop_active ? GRAVITY_SOFT_MULT : 1);
+    if (interval_us < 1) interval_us = 1;
 
-        //timer has fired 1 or more times, reset
-        gravity_count -= drop_count;
+    uint64_t elapsed_us = now - last_drop_time_us;
+    if (elapsed_us >= interval_us) {
+        uint64_t steps = elapsed_us / interval_us;
+        last_drop_time_us += steps * interval_us;
 
-        //try to drop piece, if it touches ground in process, switch to lock phase
-        if (drop_piece(drop_count)) {
-            cancel_gravity();
-            cur_phase = LOCK;
-            play_audio(TOUCH_SURFACE_SFX, true);
-            return;
+        int dropped = drop_piece(steps > M_HEIGHT ? M_HEIGHT : (int)steps);
+
+        if (soft_drop_active && dropped > 0) {
+            score += dropped;
+            play_audio(SOFT_DROP_SFX, true);
         }
     }
 
     //check if touching surface
     if (is_touching_surface()) {
         cancel_gravity();
-        cur_phase = LOCK;
+        has_landed = true;
+        //out of lock down moves: lock on the first surface touched
+        cur_phase = (lock_reset_count >= LOCK_RESET_LIMIT) ? CLEAR : LOCK;
         play_audio(TOUCH_SURFACE_SFX, true);
     }
 }
@@ -769,22 +749,20 @@ void cancel_lock_timer() {
 
 void reset_lock_timer() {
     cancel_repeating_timer(&lock_timer);
-    add_repeating_timer_ms(LOCK_DOWN_TIMER * 1000, oneshot_cb, &lock_timer_flag, &lock_timer);
+    add_repeating_timer_ms(LOCK_DOWN_TIMER * 1000, oneshot_cb, (void *)&lock_timer_flag, &lock_timer);
     lock_timer_flag = 0;
-    lock_reset_count++;
 }
 
 void update_lock() {
     //arm timer
     if (lock_timer_flag == -1) {
-        add_repeating_timer_ms(LOCK_DOWN_TIMER * 1000, oneshot_cb, &lock_timer_flag, &lock_timer);
+        add_repeating_timer_ms(LOCK_DOWN_TIMER * 1000, oneshot_cb, (void *)&lock_timer_flag, &lock_timer);
         lock_timer_flag = 0;
     }
 
     //timer has fired
     if (lock_timer_flag == 1) {
         cancel_lock_timer();
-        lock_reset_count = 0;
         cur_phase = CLEAR;
         return;
     }
@@ -792,7 +770,6 @@ void update_lock() {
     //hold piece
     if (cur_inputs.hold && hold_avail) {
         cancel_lock_timer();
-        lock_reset_count = 0;
         hold_piece();
         cur_inputs.hold = false; //consume
         cur_phase = GENERATION;
@@ -802,7 +779,6 @@ void update_lock() {
     //hard drop
     if (cur_inputs.hard_drop) {
         cancel_lock_timer();
-        lock_reset_count = 0;
         hard_drop(false);
         cur_inputs.hard_drop = false; //consume
         cur_phase = CLEAR;
@@ -810,15 +786,15 @@ void update_lock() {
     }
 
     //movement or rotation
-    if (lock_reset_count < LOCK_RESET_LIMIT && (cur_inputs.left || cur_inputs.right || cur_inputs.rot_left || cur_inputs.rot_right)) {
-        bool moved = false;
+    if (cur_inputs.left || cur_inputs.right || cur_inputs.rot_left || cur_inputs.rot_right) {
+        int moves = 0;
 
         if (cur_inputs.left || cur_inputs.right) {
-            moved = moved || move(cur_inputs.right);
+            moves += move(cur_inputs.right);
         }
 
         if (cur_inputs.rot_left || cur_inputs.rot_right) {
-            moved = moved || rotate(cur_inputs.rot_right);
+            moves += rotate(cur_inputs.rot_right);
         }
 
         //consume movement input so we arent trapped in inf loop
@@ -827,15 +803,22 @@ void update_lock() {
         cur_inputs.rot_left = false;
         cur_inputs.rot_right = false;
 
-        //if move successful and space to fall, go to falling phase
-        if (moved && !is_touching_surface()) {
+        if (moves == 0) return;
+
+        lock_reset_count += moves;
+
+        //if space to fall, go to falling phase
+        if (!is_touching_surface()) {
             cancel_lock_timer();
             cur_phase = FALLING;
             return;
         }
 
-        //if move successful and touching surface, reset lock
-        else if (moved) {
+        //out of lock down moves: lock immediately, otherwise reset lock
+        if (lock_reset_count >= LOCK_RESET_LIMIT) {
+            cancel_lock_timer();
+            cur_phase = CLEAR;
+        } else {
             reset_lock_timer();
         }
     }
@@ -881,136 +864,50 @@ void calculate_level() {
     }
 
     if (level > 15) level = 15;
-    if (level < 0) level = 1;
+    if (level < 1) level = 1;
+}
+
+static bool cell_occupied(int x, int y) {
+    return x < 0 || x >= M_WIDTH || y < 0 || y >= M_HEIGHT || matrix[y][x] != EMPTY;
 }
 
 //returns 0 = not a T-Spin, 1 = mini T-Spin, 2 = full T-Spin
-int detect_tspin_from_placement(int px, int py) {
-    //px,py are bottom-left of the piece in matrix coordinates
+int detect_tspin() {
+    //corners clockwise from top left, so the two in front of pointing direction d are d and d+1
+    static const int8_t corner_offsets[4][2] = {{-1, 1}, {1, 1}, {1, -1}, {-1, -1}};
 
-    //rule: last maneuver must be a rotation
-    if (!active_piece_last_action_was_rotate) return 0;
+    if (active_piece.shape != T_PIECE || !active_piece_last_action_was_rotate) return 0;
 
-    int cx = px + 1; //center x
-    int cy = py + 1; //center y
+    int cx = active_piece.x + 1;
+    int cy = active_piece.y + 1;
 
-    //count diagonally adjacent (corners) occupied => out-of-bounds counts as occupied
-    int corners = 0;
-    int dx_diag[4] = {-1, 1, -1, 1}; //NW,NE,SW,SE relative offsets for x
-    int dy_diag[4] = {1, 1, -1, -1};
+    //rotation state is the pointing direction: 0 = up, 1 = right, 2 = down, 3 = left
+    int dir = active_piece.rotation;
+
+    bool occupied[4];
     for (int i = 0; i < 4; i++) {
-        int x = cx + dx_diag[i];
-        int y = cy + dy_diag[i];
-        if (x < 0 || x >= M_WIDTH || y < 0 || y >= M_HEIGHT) {
-            corners++;
-        } else if (matrix[y][x] != EMPTY) {
-            corners++;
-        }
+        occupied[i] = cell_occupied(cx + corner_offsets[i][0], cy + corner_offsets[i][1]);
     }
 
-    //need at least 3 occupied corners to qualify
-    if (corners < 3) return 0;
+    int front = occupied[dir] + occupied[(dir + 1) % 4];
+    int back = occupied[(dir + 2) % 4] + occupied[(dir + 3) % 4];
 
-    //determine the T's stem orientation by finding which orthogonal cell around center is EMPTY
-    //orth order: up(0), right(1), down(2), left(3)
-    int ox[4] = {0, 1, 0, -1};
-    int oy[4] = {1, 0, -1, 0};
-    int occupied_orth[4] = {0,0,0,0};
-    int missing_index = -1;
-    for (int i = 0; i < 4; i++) {
-        int x = cx + ox[i];
-        int y = cy + oy[i];
-        if (x < 0 || x >= M_WIDTH || y < 0 || y >= M_HEIGHT) {
-            //out of bounds treated as occupied
-            occupied_orth[i] = 1;
-        } else {
-            occupied_orth[i] = (matrix[y][x] != EMPTY) ? 1 : 0;
-        }
-        if (!occupied_orth[i] && missing_index == -1) missing_index = i;
-    }
+    if (front + back < 3) return 0;
 
-    //if we couldn't find a single missing orthogonal (external blocks may have filled it),
-    //we still can proceed: choose missing_index as the first orthogonal that is 0, otherwise -1
-    //if missing_index stays -1, fall back to treating stem as opposite of the least-occupied? but simpler: choose -1->no missing -> can't derive front/back reliably.
-    if (missing_index == -1) {
-        //we must still determine a stem; however in most valid T placements there will be exactly one missing orthogonal.
-        //conservative choice: treat as proper T-Spin (since corners >=3 and last action was rotation),
-        //but to follow rules strictly, prefer to evaluate corners pattern below without relying on missing_index.
-    }
+    //the last kick test upgrades a mini to a full T-spin
+    if (front == 2 || last_kick_index == 4) return 2;
 
-    //stem direction is opposite of missing orthogonal (if missing known)
-    int stem_dir = -1; //0=up,1=right,2=down,3=left
-    if (missing_index != -1) stem_dir = (missing_index + 2) % 4;
-
-    //compute front/back corner positions based on stem_dir:
-    //if stem up(0): front corners = NW,NE ; back = SW,SE
-    //if stem right(1): front = NE,SE ; back = NW,SW
-    //if stem down(2): front = SW,SE ; back = NW,NE
-    //if stem left(3): front = NW,SW ; back = NE,SE
-    int front1x, front1y, front2x, front2y;
-    int back1x, back1y, back2x, back2y;
-
-    if (stem_dir == 0) { //up
-        front1x = cx-1; front1y = cy+1; front2x = cx+1; front2y = cy+1;
-        back1x  = cx-1; back1y  = cy-1; back2x  = cx+1; back2y  = cy-1;
-    } else if (stem_dir == 1) { //right
-        front1x = cx+1; front1y = cy+1; front2x = cx+1; front2y = cy-1;
-        back1x  = cx-1; back1y  = cy+1; back2x  = cx-1; back2y  = cy-1;
-    } else if (stem_dir == 2) { //down
-        front1x = cx-1; front1y = cy-1; front2x = cx+1; front2y = cy-1;
-        back1x  = cx-1; back1y  = cy+1; back2x  = cx+1; back2y  = cy+1;
-    } else if (stem_dir == 3) { //left
-        front1x = cx-1; front1y = cy+1; front2x = cx-1; front2y = cy-1;
-        back1x  = cx+1; back1y  = cy+1; back2x  = cx+1; back2y  = cy-1;
-    } else {
-        //no reliable stem found; fall back to 3-corner rule only -> treat as proper T-Spin
-        return 2;
-    }
-
-    //count front/back corner occupancy (out-of-bounds counts as occupied)
-    int front_count = 0;
-    int back_count  = 0;
-
-    if (front1x < 0 || front1x >= M_WIDTH || front1y < 0 || front1y >= M_HEIGHT) front_count++;
-    else if (matrix[front1y][front1x] != EMPTY) front_count++;
-
-    if (front2x < 0 || front2x >= M_WIDTH || front2y < 0 || front2y >= M_HEIGHT) front_count++;
-    else if (matrix[front2y][front2x] != EMPTY) front_count++;
-
-    if (back1x < 0 || back1x >= M_WIDTH || back1y < 0 || back1y >= M_HEIGHT) back_count++;
-    else if (matrix[back1y][back1x] != EMPTY) back_count++;
-
-    if (back2x < 0 || back2x >= M_WIDTH || back2y < 0 || back2y >= M_HEIGHT) back_count++;
-    else if (matrix[back2y][back2x] != EMPTY) back_count++;
-
-    //apply rules:
-    //- if front_count == 2 and back_count >= 1 -> proper T-Spin
-    if (front_count == 2 && back_count >= 1) return 2;
-
-    //- else if front_count == 1 and back_count == 2 -> mini T-Spin
-    if (front_count == 1 && back_count == 2) return 1;
-
-    //- exception: if last rotation kick moved the center by a 1x2 offset, treat as proper T-spin
-    if ((abs(last_rotation_dx) == 1 && abs(last_rotation_dy) == 2) ||
-        (abs(last_rotation_dx) == 2 && abs(last_rotation_dy) == 1)) {
-        return 2;
-    }
-
-    //otherwise, even though 3 corners are occupied, it does not match the front/back pattern -> no T-Spin
-    return 0;
+    return 1;
 }
 
 void update_clear() {
     lock_piece();
 
+    //before check_lines, which moves the rows around where the T landed
+    int tspin_type = detect_tspin(); //0 not tspin, 1 mini, 2 full
+
     int cleared = check_lines();
     total_lines_cleared += cleared;
-
-    //determine T-Spin / Mini-T-Spin using placement and rotation flag
-    int tspin_type = 0; //0 not tspin, 1 mini, 2 full
-    if (active_piece.shape == T_PIECE && active_piece_was_rotated) {
-        tspin_type = detect_tspin_from_placement(active_piece.x, active_piece.y);
-    }
 
     if (cleared >= 4) play_audio(CLEAR4_SFX, true);
     else if (tspin_type > 0 && cleared > 0) play_audio(SELECT_OPTION_SFX, true);
@@ -1067,10 +964,6 @@ void update_clear() {
     } else {
         //not a T-Spin; handle normal line clears
         switch (cleared) {
-            case 0:
-                //no-line clear: receiver clears incoming garbage first
-                if (multiplayer) add_garbage();
-                break;
             case 1:
                 base_score = 100 * level;
                 lines_to_send = 0;
@@ -1090,6 +983,9 @@ void update_clear() {
                 break;
         }
     }
+
+    //incoming garbage rises on any lock that clears no lines, T-spins included
+    if (cleared == 0) add_garbage();
 
     //combo handling
     if (cleared > 0) {
@@ -1286,7 +1182,7 @@ void game_loop() {
     if (multiplayer) mp_drain_rx();
 
     render_frame();
-    fade(250, 1);
+    fade(200, 1);
     sleep_ms(100);
 
     if (multiplayer) {
@@ -1310,22 +1206,25 @@ void game_loop() {
         mp_game_conn_received = true;
     }
 
-    int cur_frame = 0;
     in_game = true;
     sleep_ms(50);
+
+    uint32_t last_conn_check_ms = to_ms_since_boot(get_absolute_time());
 
     play_audio(song_choice, false);
 
     while (game_over == 0) {
         get_inputs();
 
-        //game connection check
+        //game connection check: disconnected if no ping arrived during the last window
         if (multiplayer) {
-            if (cur_frame == 0) {
+            mp_send_msg_packed(mp_msg_ping, 3);
+
+            uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+            if (now_ms - last_conn_check_ms >= DISCONNECT_CHECK_MS) {
                 game_connected = mp_game_conn_received;
                 mp_game_conn_received = false;
-            } else {
-                mp_send_msg_packed(mp_msg_ping, 3);
+                last_conn_check_ms = now_ms;
             }
         }
 
@@ -1353,10 +1252,13 @@ void game_loop() {
         if (!game_paused) render_frame();
 
         wait_and_push_frame();
-        cur_frame = (cur_frame + 1) % DISCONNECT_CHECK_GAP;
     }
 
     //game over
+    //send the result before clearing in_game: pings arriving after that get a quit reply,
+    //which must reach the other console after the result
+    if (game_over == 1 && multiplayer) mp_send_msg(mp_msg_game_over);
+
     in_game = false;
     cancel_generation_timer();
     cancel_gravity();
@@ -1365,9 +1267,8 @@ void game_loop() {
     song_paused = false;
 
     final_time = (to_ms_since_boot(get_absolute_time()) - game_start_time) / 1000;
-    
+
     if (game_over == 1) {
-        if (multiplayer) mp_send_msg(mp_msg_game_over);
         play_audio(GAME_OVER_SFX, true);
         memset(matrix, Z_PIECE, sizeof(matrix));
     }

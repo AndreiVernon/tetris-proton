@@ -100,7 +100,7 @@ static const audio_track sfx[] = {
 
 //mix audio and fill the buffer. we produce packed 32-bit words:
 //low 16 bits -> channel A compare, high 16 bits -> channel B compare
-static void fill_audio_buffer(int buffer_index) {
+static void __not_in_flash_func(fill_audio_buffer)(int buffer_index) {
     for (int i = 0; i < BUFFER_SIZE; i++) {
         uint8_t song_sample = 128;
         if (!song_paused) {
@@ -164,7 +164,7 @@ static void init_audio_pwm() {
 
 //DMA interrupt handler
 //fills the buffer that just finished playing
-static void dma_audio_handler() {
+static void __not_in_flash_func(dma_audio_handler)() {
     //clear interrupt
     dma_channel_acknowledge_irq0(dma_chan);
 

@@ -289,7 +289,7 @@ void pio_init() {
 }
 
 // Replaces display_loop with PIO+DMA implementation
-void pio_loop() {
+void __not_in_flash_func(pio_loop)() {
 
     while (true) {
         // --- Refresh Logic (Previously display_refresh) ---
@@ -349,14 +349,11 @@ void pio_loop() {
                     
                     // Wait for the DMA to finish sending all pixels
                     dma_channel_wait_for_finish_blocking(dma_chan_hub75);
-                    
-                    // Wait for PIO to drain (ensure last pixel is clocked out)
-                    // The DMA finishes when it writes the last word to FIFO, 
-                    // we need to wait a tiny bit for PIO to shift it out.
-                    while(!pio_sm_is_tx_fifo_empty(pio_hub75, sm_hub75)) tight_loop_contents();
-                    
-                    // Small delay to ensure the last clock pulse finished
-                    busy_wait_at_least_cycles(30);
+
+                    // TXSTALL sets once the SM stalls on an empty FIFO, i.e. after the last pixel's clock edge
+                    const uint32_t txstall_mask = 1u << (PIO_FDEBUG_TXSTALL_LSB + sm_hub75);
+                    pio_hub75->fdebug = txstall_mask;
+                    while (!(pio_hub75->fdebug & txstall_mask)) tight_loop_contents();
 
                     // --- 4. Latch & Display ---
                     gpio_put(LAT, 1);

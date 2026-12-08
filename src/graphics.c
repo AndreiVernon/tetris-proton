@@ -19,33 +19,7 @@
 #define LETTER_SPACING 1
 #define SPACE_WIDTH 1
 
-volatile bool frame_ready = false;   //frame ready to display
-repeating_timer_t frame_timer;
-int TARGET_FRAMERATE;
-
-void get_target_framerate() {
-    uint32_t start_time = to_us_since_boot(get_absolute_time());
-    fbf_swap_request = true;
-    while (fbf_swap_request) tight_loop_contents();
-    TARGET_FRAMERATE = 1000000 / (to_us_since_boot(get_absolute_time()) - start_time);
-}
-
-bool frametime_cb(repeating_timer_t *rt) {
-    frame_ready = true;
-
-    //repeating
-    return true;
-}
-
-void init_frame_timer() {
-    add_repeating_timer_us(1000000 / TARGET_FRAMERATE, frametime_cb, NULL, &frame_timer);
-}
-
 void wait_and_push_frame() {
-    //this only made sense when i thought refresh rate was way higher than target
-    // while (!frame_ready) tight_loop_contents();
-    // frame_ready = false;
-    
     fbf_swap_request = true;
     while (fbf_swap_request) tight_loop_contents();
 }
@@ -361,30 +335,21 @@ void dim_screen(float dim_factor) {
 
 //dir: 0 = fadeout, 1 = fadein
 void fade(int duration_ms, bool dir) {
-    // int frames = (duration_ms / 1000.0f) * TARGET_FRAMERATE + 0.49f;
-    int frames = duration_ms / 25; //approx speed of display bitbanging
-    if (frames < 1) frames = 1;
+    static uint8_t orig[sizeof(framebuffer[0])];
+    memcpy(orig, framebuffer[!fbf_rdy], sizeof(orig));
 
-    uint8_t *orig = malloc(sizeof(framebuffer[0]));
-    if (!orig) {
-        display_clear();
-        sleep_ms(duration_ms);
-        return;
-    }
-    memcpy(orig, framebuffer[!fbf_rdy], sizeof(framebuffer[0]));
+    uint32_t start = to_ms_since_boot(get_absolute_time());
+    float progress;
 
-    float dim_factor;
-    for (int i = 0; i < frames; i++) {
-        memcpy(framebuffer[!fbf_rdy], orig, sizeof(framebuffer[0]));
+    //time-based so the duration doesn't depend on the display's refresh rate
+    do {
+        uint32_t elapsed = to_ms_since_boot(get_absolute_time()) - start;
+        progress = (elapsed >= (uint32_t)duration_ms) ? 1.0f : elapsed / (float)duration_ms;
 
-        if (!dir) dim_factor = (frames - i - 1) / (float)frames;
-        else dim_factor = (i + 1) / (float)frames;
-
-        dim_screen(dim_factor);
+        memcpy(framebuffer[!fbf_rdy], orig, sizeof(orig));
+        dim_screen(dir ? progress : 1.0f - progress);
         wait_and_push_frame();
-    }
-
-    free(orig);
+    } while (progress < 1.0f);
 }
 
 void render_frame() {
@@ -393,8 +358,11 @@ void render_frame() {
 
     render_matrix();
 
-    render_piece(ghost_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
-    render_piece(active_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
+    //during generation active_piece only holds the shape about to spawn, not a real position
+    if (cur_phase != GENERATION) {
+        render_piece(ghost_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
+        render_piece(active_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
+    }
 
     // render_clear_line();
 
@@ -513,20 +481,14 @@ void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp) {
 
     display_clear();
 
-    int col;
-    if (game_was_mp) {
-        if (game_over == 1) {
-            col = Z_PIECE;
-            strcpy(text, "you lose!");
-        }
-
-        if (game_over == -1) {
-            col = S_PIECE;
-            strcpy(text, "you win!");
-        }
-    } else {
-        col = Z_PIECE;
+    int col = Z_PIECE;
+    if (!game_was_mp) {
         strcpy(text, "game over");
+    } else if (game_over == -1) {
+        col = S_PIECE;
+        strcpy(text, "you win!");
+    } else {
+        strcpy(text, "you lose!");
     }
     
     draw_text(text, 32, 56, 0, true, false, col);

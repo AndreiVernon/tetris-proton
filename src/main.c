@@ -22,8 +22,8 @@ void main_menu_loop() {
 
     render_main_menu(cur_sel, false);
 
-    if (initial_boot) fade(2500, 1);
-    else fade(650, 1);
+    if (initial_boot) fade(2000, 1);
+    else fade(520, 1);
     initial_boot = false;
 
     if (song_choice != SILENCE_SONG) play_audio(TITLE_SONG, false);
@@ -115,7 +115,7 @@ void options_loop() {
     //5 - back
     
     render_options(cur_sel);
-    fade(250, 1);
+    fade(200, 1);
 
     play_audio(song_choice, false);
 
@@ -211,7 +211,7 @@ void game_over_loop() {
     //1 quit
     
     render_game_over(cur_sel, false, game_was_mp);
-    fade(250, 1);
+    fade(200, 1);
 
     if (song_choice != SILENCE_SONG) play_audio(ENDING_SONG, false);
 
@@ -295,6 +295,9 @@ void game_over_loop() {
 }
 
 int main() {
+    //before any peripheral init: PIO, PWM and UART dividers are computed from clk_sys
+    //set_sys_clock_khz(200000, true);
+    
     stdio_init_all();
 
     // display_init();
@@ -305,10 +308,6 @@ int main() {
     init_inputs();
     init_audio();
     mp_uart_init();
-
-    
-    get_target_framerate();
-    init_frame_timer();
 
     init_game_blank();
 
@@ -330,7 +329,7 @@ int main() {
                 break;
         }
 
-        fade(350, 0);
+        fade(280, 0);
     }
 
     return 0;
