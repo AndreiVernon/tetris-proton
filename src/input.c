@@ -9,7 +9,7 @@
 RawInputState raw_inputs = {0};
 InputState cur_inputs = {0};
 
-bool hard_drop_dir = 0; //0 = down, 1 = up
+bool hard_drop_dir = HARD_DROP_DIR_DEF;
 
 static uint64_t left_press_time, left_last_rep;
 static uint64_t right_press_time, right_last_rep;

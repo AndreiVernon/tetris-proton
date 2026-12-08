@@ -103,9 +103,17 @@ void main_menu_loop() {
     play_audio(SILENCE_SONG, false);
 }
 
+static void reset_options() {
+    song_choice = SONG_CHOICE_DEFAULT;
+    hard_drop_dir = HARD_DROP_DIR_DEF;
+    start_level = START_LEVEL_DEF;
+    fixed_level_system = FIXED_LEVEL_SYSTEM_DEF;
+    mp_level_timer = MP_LEVEL_TIMER_DEF;
+}
+
 void options_loop() {
     int cur_sel = 0;
-    int NUM_OPTS = 6;
+    int NUM_OPTS = 7;
 
     //0 - song
     //1 - hard drop dir
@@ -113,7 +121,8 @@ void options_loop() {
     //3 - goal (variable vs fixed)
     //4 - mp gravity time
     //5 - back
-    
+    //6 - reset
+
     render_options(cur_sel);
     fade(200, 1);
 
@@ -177,6 +186,13 @@ void options_loop() {
                 fixed_level_system = !fixed_level_system;
                 play_audio(SWITCH_OPTION_SFX, true);
             }
+        }
+
+        if (cur_sel == 6 && (cur_inputs.a || cur_inputs.start)) {
+            int prev_song = song_choice;
+            reset_options();
+            if (song_choice != prev_song) play_audio(song_choice, false);
+            play_audio(SELECT_OPTION_SFX, true);
         }
 
         //go back

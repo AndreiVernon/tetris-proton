@@ -16,6 +16,7 @@ typedef struct {
     bool up, down, left_edge, right_edge, a, b, select, start; //for menus
 } InputState;
 
+#define HARD_DROP_DIR_DEF 0  //0 = down, 1 = up
 extern bool hard_drop_dir;
 
 extern RawInputState raw_inputs;

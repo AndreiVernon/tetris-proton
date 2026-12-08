@@ -27,6 +27,7 @@
 
 #define SONG_VOLUME_DEFAULT 70
 #define SFX_VOLUME_DEFAULT 100
+#define SONG_CHOICE_DEFAULT THEMEA_SONG
 extern int song_volume;
 extern int sfx_volume;
 extern bool song_paused;

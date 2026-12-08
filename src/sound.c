@@ -22,7 +22,7 @@ static int sfx_pos = 0;
 int song_volume = SONG_VOLUME_DEFAULT;
 int sfx_volume = SFX_VOLUME_DEFAULT;
 bool song_paused = false;
-int song_choice = THEMEA_SONG;
+int song_choice = SONG_CHOICE_DEFAULT;
 
 //current audio track pointers and lengths
 static const uint8_t *curr_song = SILENCE_DATA;

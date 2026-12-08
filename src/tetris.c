@@ -12,7 +12,6 @@
 #define DISCONNECT_CHECK_MS 80  //check for connection presence every x ms
 
 #define GENERATION_DELAY 0.1  //in s
-#define MP_LEVEL_TIMER_DEF 20  //how long it takes to increase level by 1 in multiplayer
 #define GRAVITY_INCREASE 0.007
 #define GRAVITY_SOFT_MULT 20  //how much soft drop multiplies gravity by
 
@@ -69,9 +68,9 @@ int cur_sel = 0;  //for pause menu
 
 int mp_level_timer = MP_LEVEL_TIMER_DEF;
 int mp_level_timer_effective = MP_LEVEL_TIMER_DEF;
-int start_level = 3;
+int start_level = START_LEVEL_DEF;
 int start_level_effective;
-bool fixed_level_system = true;
+bool fixed_level_system = FIXED_LEVEL_SYSTEM_DEF;
 
 //back-to-back active flag
 bool back_to_back_active = false;

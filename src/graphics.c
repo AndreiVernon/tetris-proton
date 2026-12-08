@@ -432,10 +432,12 @@ void render_main_menu(int cur_sel, bool mp_wait) {
 
 void render_options(int cur_sel) {
     //0 - song
-    //1 - starting level
-    //2 - goal (variable vs fixed)
-    //3 - mp gravity time
-    //4 - back
+    //1 - hard drop dir
+    //2 - starting level
+    //3 - goal (variable vs fixed)
+    //4 - mp gravity time
+    //5 - back
+    //6 - reset
 
     char text[32];
     char text2[40];
@@ -444,7 +446,7 @@ void render_options(int cur_sel) {
 
     draw_text("options", 32, 56, 0, true, false, O_PIECE);
 
-    draw_text("music:", 2, 41, -1, false, false, I_PIECE);
+    draw_text("music:", 2, 46, -1, false, false, I_PIECE);
     switch (song_choice) {
         case SILENCE_SONG:
             strcpy(text, "off");
@@ -464,36 +466,37 @@ void render_options(int cur_sel) {
     }
     if (cur_sel == 0) snprintf(text2, sizeof(text2), "<%s>", text);
     else strcpy(text2, text);
-    draw_text(text2, 62, 41, 1, false, false, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text(text2, 62, 46, 1, false, false, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    draw_text("hard drop:", 2, 34, -1, false, false, I_PIECE);
+    draw_text("hard drop:", 2, 39, -1, false, false, I_PIECE);
     if (!hard_drop_dir) strcpy(text, "dwn");
     else strcpy(text, "up");
     if (cur_sel == 1) snprintf(text2, sizeof(text2), "<%s>", text);
     else strcpy(text2, text);
-    draw_text(text2, 62, 34, 1, false, false, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text(text2, 62, 39, 1, false, false, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    draw_text("start level:", 2, 27, -1, false, false, I_PIECE);
+    draw_text("start level:", 2, 32, -1, false, false, I_PIECE);
     snprintf(text, sizeof(text), "%02d", start_level);
     if (cur_sel == 2) snprintf(text2, sizeof(text2), "<%s>", text);
     else strcpy(text2, text);
-    draw_text(text2, 62, 27, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text(text2, 62, 32, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    draw_text("goal:", 2, 20, -1, false, false, I_PIECE);
+    draw_text("goal:", 2, 25, -1, false, false, I_PIECE);
     if (fixed_level_system) strcpy(text, "fixed");
     else strcpy(text, "variable");
     if (cur_sel == 3) snprintf(text2, sizeof(text2), "<%s>", text);
     else strcpy(text2, text);
-    draw_text(text2, 62, 20, 1, false, false, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text(text2, 62, 25, 1, false, false, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    draw_text("grav time:", 2, 13, -1, false, false, I_PIECE);
+    draw_text("grav time:", 2, 18, -1, false, false, I_PIECE);
     if (mp_level_timer > 0 && mp_level_timer < 41) snprintf(text, sizeof(text), "%02d", mp_level_timer);
     else strcpy(text, "off");
     if (cur_sel == 4) snprintf(text2, sizeof(text2), "<%s>", text);
     else strcpy(text2, text);
-    draw_text(text2, 62, 13, 1, false, false, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text(text2, 62, 18, 1, false, false, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    draw_text("back", 32, 3, 0, false, cur_sel == 5, cur_sel == 5 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("back", 32, 9, 0, false, cur_sel == 5, cur_sel == 5 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("reset", 32, 2, 0, false, cur_sel == 6, cur_sel == 6 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp) {

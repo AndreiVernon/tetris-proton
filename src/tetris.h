@@ -57,6 +57,11 @@ extern volatile int garbage_queue;
 extern uint32_t game_start_time;
 extern uint32_t game_paused_time;
 
+//option defaults
+#define MP_LEVEL_TIMER_DEF 20  //how long it takes to increase level by 1 in multiplayer
+#define START_LEVEL_DEF 3
+#define FIXED_LEVEL_SYSTEM_DEF true
+
 extern int mp_level_timer, mp_level_timer_effective;
 extern int start_level, start_level_effective;
 extern bool fixed_level_system;
