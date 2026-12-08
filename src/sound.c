@@ -3,34 +3,7 @@
 #include "hardware/dma.h"
 #include "hardware/clocks.h"
 #include "sound.h"
-
-#define FAST_MODE false
-
-#if !FAST_MODE
-#include "themeB.h"
-#include "themeC.h"
-#include "title.h"
-#include "ending.h"
-#endif
-
-#include "silence.h"
-#include "themeA.h"
-
-#include "clear.h"
-#include "clear4.h"
-#include "game_over.h"
-#include "game_start.h"
-#include "move.h"
-#include "rotate.h"
-#include "piece_lock.h"
-#include "select_option.h"
-#include "switch_option.h"
-#include "stage_clear.h"
-#include "touch_surface.h"
-#include "garbage.h"
-#include "pause.h"
-#include "soft_drop.h"
-#include "game_win.h"
+#include "audio_data.h"
 
 #define AUDIO_PIN 36
 #define SAMPLE_RATE 44100
@@ -54,46 +27,49 @@ int song_choice = THEMEA_SONG;
 //current audio track pointers and lengths
 static const uint8_t *curr_song = SILENCE_DATA;
 static const uint8_t *curr_sfx = SILENCE_DATA;
-static int curr_song_len = SILENCE_DATA_LENGTH;
-static int curr_sfx_len = SILENCE_DATA_LENGTH;
+static int curr_song_len = SILENCE_LENGTH;
+static int curr_sfx_len = SILENCE_LENGTH;
 
 //DMA channel
 static int dma_chan;
 static dma_channel_config dma_config;
 
+//start/end pointers: track lengths are only known at link time
 typedef struct {
     const uint8_t *data;
-    int length;
+    const uint8_t *end;
 } audio_track;
 
+#define TRACK(name) {name##_DATA, name##_DATA_END}
+
 static const audio_track songs[] = {
-    {SILENCE_DATA, SILENCE_DATA_LENGTH},
-    {THEMEA_DATA, THEMEA_DATA_LENGTH},
+    TRACK(SILENCE),
+    TRACK(THEMEA),
     #if !FAST_MODE
-    {THEMEB_DATA, THEMEB_DATA_LENGTH},
-    {THEMEC_DATA, THEMEC_DATA_LENGTH},
-    {TITLE_DATA, TITLE_DATA_LENGTH},
-    {ENDING_DATA, ENDING_DATA_LENGTH},
+    TRACK(THEMEB),
+    TRACK(THEMEC),
+    TRACK(TITLE),
+    TRACK(ENDING),
     #endif
 };
 
 static const audio_track sfx[] = {
-    {SILENCE_DATA, SILENCE_DATA_LENGTH},
-    {CLEAR_DATA, CLEAR_DATA_LENGTH},
-    {CLEAR4_DATA, CLEAR4_DATA_LENGTH},
-    {GAME_OVER_DATA, GAME_OVER_DATA_LENGTH},
-    {GAME_START_DATA, GAME_START_DATA_LENGTH},
-    {MOVE_DATA, MOVE_DATA_LENGTH},
-    {ROTATE_DATA, ROTATE_DATA_LENGTH},
-    {PIECE_LOCK_DATA, PIECE_LOCK_DATA_LENGTH},
-    {SELECT_OPTION_DATA, SELECT_OPTION_DATA_LENGTH},
-    {SWITCH_OPTION_DATA, SWITCH_OPTION_DATA_LENGTH},
-    {STAGE_CLEAR_DATA, STAGE_CLEAR_DATA_LENGTH},
-    {TOUCH_SURFACE_DATA, TOUCH_SURFACE_DATA_LENGTH},
-    {GARBAGE_DATA, GARBAGE_DATA_LENGTH},
-    {PAUSE_DATA, PAUSE_DATA_LENGTH},
-    {SOFT_DROP_DATA, SOFT_DROP_DATA_LENGTH},
-    {GAME_WIN_DATA, GAME_WIN_DATA_LENGTH},
+    TRACK(SILENCE),
+    TRACK(CLEAR),
+    TRACK(CLEAR4),
+    TRACK(GAME_OVER),
+    TRACK(GAME_START),
+    TRACK(MOVE),
+    TRACK(ROTATE),
+    TRACK(PIECE_LOCK),
+    TRACK(SELECT_OPTION),
+    TRACK(SWITCH_OPTION),
+    TRACK(STAGE_CLEAR),
+    TRACK(TOUCH_SURFACE),
+    TRACK(GARBAGE),
+    TRACK(PAUSE),
+    TRACK(SOFT_DROP),
+    TRACK(GAME_WIN),
 };
 
 //mix audio and fill the buffer. we produce packed 32-bit words:
@@ -115,7 +91,7 @@ static void __not_in_flash_func(fill_audio_buffer)(int buffer_index) {
             //if SFX ended, switch to silence
             if (sfx_pos >= curr_sfx_len) {
                 curr_sfx = SILENCE_DATA;
-                curr_sfx_len = SILENCE_DATA_LENGTH;
+                curr_sfx_len = SILENCE_LENGTH;
                 sfx_pos = 0;
             }
         }
@@ -219,13 +195,13 @@ void play_audio(int id, int is_sfx) {
     //reset position and set new audio
     if (is_sfx) {
         curr_sfx = sfx[id].data;
-        curr_sfx_len = sfx[id].length;
+        curr_sfx_len = sfx[id].end - sfx[id].data;
         sfx_pos = 0;
     } else {
         if (FAST_MODE && id > 1) id = SILENCE_SONG;
 
         curr_song = songs[id].data;
-        curr_song_len = songs[id].length;
+        curr_song_len = songs[id].end - songs[id].data;
         song_pos = 0;
     }
 }
