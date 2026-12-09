@@ -1,6 +1,9 @@
 #ifndef __SOUND_H__
 #define __SOUND_H__
 
+#include <stdint.h>
+#include <stdbool.h>
+
 #define SILENCE_SONG 0
 #define THEMEA_SONG 1
 #define THEMEB_SONG 2
@@ -35,5 +38,12 @@ extern int song_choice;
 
 void init_audio();
 void play_audio(int id, int is_sfx);
+
+//music sync messages from the other console, called from the UART interrupt
+void sound_peer_want(uint8_t want);
+void sound_peer_pos_nibble(uint8_t nibble);
+void sound_peer_now(uint8_t now);
+void sound_peer_off();
+void sound_peer_pause(uint8_t paused);
 
 #endif

@@ -1294,6 +1294,8 @@ void game_loop() {
     cancel_gravity();
     cancel_lock_timer();
     mp_pause_received = 0;
+    //stop the game's song before unmuting it, or quitting from pause plays a moment of it
+    play_audio(SILENCE_SONG, false);
     song_paused = false;
 
     final_time = (to_ms_since_boot(get_absolute_time()) - game_start_time) / 1000;
@@ -1309,15 +1311,12 @@ void game_loop() {
     }
 
     if (game_over == 2) {
-        play_audio(SILENCE_SONG, false);
         cur_screen = title_screen;
         return;
     }
 
     active_piece.shape = INACTIVE;
     ghost_piece.shape = INACTIVE;
-
-    play_audio(SILENCE_SONG, false);
 
     game_paused_time = to_ms_since_boot(get_absolute_time());
     render_frame();

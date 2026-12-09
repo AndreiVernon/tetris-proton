@@ -1,10 +1,7 @@
 #include "pico/stdlib.h"
 #include <string.h>
 #include "input.h"
-
-#define CLK_PIN 18
-#define LAT_PIN 19
-#define D0_PIN 20
+#include "board.h"
 
 //controller read timing, ~19 us per read. The NES uses 12 and 6 (~110 us); the 4021 shift
 //register needs well under 1 us even at 3.3 V, the margin is for the cable. Raise if buttons misread.
@@ -43,28 +40,28 @@ void init_inputs() {
     last_pressed_dir = false;
     up_buf = down_buf = left_edge_buf = right_edge_buf = a_buf = b_buf = start_buf = select_buf = 0;
 
-    gpio_init(CLK_PIN);
-    gpio_set_dir(CLK_PIN, GPIO_OUT);
-    gpio_init(LAT_PIN);
-    gpio_set_dir(LAT_PIN, GPIO_OUT);
-    gpio_init(D0_PIN);
-    gpio_set_dir(D0_PIN, GPIO_IN);
-    gpio_pull_up(D0_PIN);  //a loose data wire reads as nothing pressed instead of noise
+    gpio_init(board.nes_clk);
+    gpio_set_dir(board.nes_clk, GPIO_OUT);
+    gpio_init(board.nes_lat);
+    gpio_set_dir(board.nes_lat, GPIO_OUT);
+    gpio_init(board.nes_d0);
+    gpio_set_dir(board.nes_d0, GPIO_IN);
+    gpio_pull_up(board.nes_d0);  //a loose data wire reads as nothing pressed instead of noise
 }
 
 //one controller read, bit i = button i in shift order, 1 = pressed
 static uint8_t read_controller() {
-    gpio_put(LAT_PIN, 1);
+    gpio_put(board.nes_lat, 1);
     busy_wait_us_32(LATCH_US);
-    gpio_put(LAT_PIN, 0);
+    gpio_put(board.nes_lat, 0);
     busy_wait_us_32(HALF_CLOCK_US);
 
     uint8_t bits = 0;
     for (int i = 0; i < 8; i++) {
-        if (!gpio_get(D0_PIN)) bits |= 1u << i;
-        gpio_put(CLK_PIN, 1);
+        if (!gpio_get(board.nes_d0)) bits |= 1u << i;
+        gpio_put(board.nes_clk, 1);
         busy_wait_us_32(HALF_CLOCK_US);
-        gpio_put(CLK_PIN, 0);
+        gpio_put(board.nes_clk, 0);
         busy_wait_us_32(HALF_CLOCK_US);
     }
     return bits;

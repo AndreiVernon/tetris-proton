@@ -3,7 +3,7 @@
 
 #include "pico/stdlib.h"
 
-#define SHOW_FPS 3  //top right counter: 1 = game frames per second, 2 = panel refreshes per second, 3 = both (frames orange, refreshes below)
+#define SHOW_FPS 0  //top right counter: 1 = game frames per second, 2 = panel refreshes per second, 3 = both (frames orange, refreshes below)
 #define FPS_WINDOW_MS 300  //how often the fps counter updates (averaged over this window)
 
 void wait_and_push_frame();

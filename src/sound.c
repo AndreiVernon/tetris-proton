@@ -5,8 +5,10 @@
 #include "hardware/sync.h"
 #include "sound.h"
 #include "audio_data.h"
+#include "board.h"
+#include "multiplayer.h"
+#include "main.h"
 
-#define AUDIO_PIN 36
 #define SAMPLE_RATE 44100
 #define BUFFER_SIZE 256
 //PWM periods per sample: a carrier at 3x the sample rate (~132 kHz) is far easier to filter out,
@@ -73,6 +75,7 @@ static const audio_track sfx[] = {
     TRACK(GAME_WIN),
 };
 
+#define NUM_SONGS (sizeof(songs) / sizeof(songs[0]))
 #define NUM_SFX (sizeof(sfx) / sizeof(sfx[0]))
 //one voice per sound effect: replaying an effect restarts its own voice and cuts it off,
 //while different effects play over each other
@@ -82,6 +85,49 @@ static int dma_chan[2];
 static uint32_t pwm_period;
 //rounding error carried to the next PWM period, in 1/65536ths of a level
 static int32_t shape_err;
+
+//both consoles play into the same speakers, so while they're linked they share one song.
+//One console leads: it picks the song and keeps the timeline, and the other plays the same song
+//at its position. With one console in a game, that one leads and plays as if alone, and the other
+//copies it exactly, pauses included. Otherwise A leads, choosing from both consoles' requests.
+//Music that is already playing is never restarted: a console that starts up or switches to a
+//song the other one is playing joins it, and a game's song stays until that game ends. A console
+//with its music off leaves the link, so the other plays as if alone. Sound effects stay separate.
+#define SYNC_EVERY 16      //buffers between sync messages, ~93 ms
+#define PEER_TIMEOUT 8     //sync periods without hearing the other console before playing alone
+#define LINK_DELAY 39      //samples from reading a position to the other console handling it: 7 bytes plus the UART receive timeout
+#define SYNC_DEADBAND 32   //offsets this small (0.7 ms) are left alone
+#define SYNC_JUMP 512      //larger offsets jump; smaller ones slew one sample per buffer (0.4% speed, inaudible)
+#define WANT_GAME 0x8      //request and "now playing" bit: from a game, which outranks a menu
+#define NO_WANT 7          //request "song": nothing asked for yet (starting up)
+
+static int cur_song = SILENCE_SONG;
+static bool cur_game;      //the shared song is a game's
+static bool music_off;     //song choice is off: no music here, and no part in the link
+static uint8_t my_want = NO_WANT, peer_want = NO_WANT;  //song | WANT_GAME
+static bool peer_present;
+static bool peer_paused;   //the other console's game is paused
+static bool sent_paused;   //our pause state as last sent
+static int peer_silent = PEER_TIMEOUT;
+//A: stay quiet this long after starting, so B times out and keeps its song, and A joins it
+static int quiet_ticks = PEER_TIMEOUT;
+static int peer_song = -1; //song the other console last said it's playing, -1 if unknown
+static uint32_t peer_pos, peer_pos_us;  //its position then, and when it arrived
+static int song_slew;      //follower: samples to skip (+) or repeat (-) to line up with the leader
+static uint32_t pos_acc;   //position nibbles received so far
+static int pos_nibbles;
+static int sync_count;
+static bool audio_ready;   //sync messages can arrive before the audio is set up
+
+static bool in_game_mine() { return my_want & WANT_GAME; }
+static bool in_game_theirs() { return peer_present && (peer_want & WANT_GAME); }
+
+//this console picks the song and keeps the timeline
+static bool leading() {
+    if (!peer_present) return true;
+    if (in_game_mine() != in_game_theirs()) return in_game_mine();  //only one in a game: that one
+    return !board_is_b;
+}
 
 //must match music/convert_audio.py
 static void init_mulaw() {
@@ -105,11 +151,24 @@ static void __not_in_flash_func(fill_audio_buffer)(int buffer_index) {
     const int32_t song_gain = song_volume * pwm_period / 200;
     const int32_t sfx_gain = sfx_volume * pwm_period / 200;
 
-    if (song_paused) {
+    //pausing holds the song's place, on the follower too when it copies a paused game. With both
+    //consoles in games it only mutes the one paused, so the other's music keeps going.
+    const bool copy_pause = !in_game_mine() && in_game_theirs() && peer_paused;
+    const bool both_games = in_game_mine() && in_game_theirs();
+    if (copy_pause || (song_paused && !both_games)) {
         for (int i = 0; i < BUFFER_SIZE; i++) mix[i] = 0;
     } else {
+        if (song_slew > 0) {
+            song_slew--;
+            if (++song.pos >= song.len) song.pos = 0;
+        } else if (song_slew < 0) {
+            song_slew++;
+            song.pos = (song.pos ? song.pos : song.len) - 1;
+        }
+
+        const int32_t gain = song_paused ? 0 : song_gain;
         for (int i = 0; i < BUFFER_SIZE; i++) {
-            mix[i] = mulaw[song.data[song.pos]] * song_gain;
+            mix[i] = mulaw[song.data[song.pos]] * gain;
             if (++song.pos >= song.len) song.pos = 0;
         }
     }
@@ -145,9 +204,11 @@ static void __not_in_flash_func(fill_audio_buffer)(int buffer_index) {
 }
 
 static void init_audio_pwm() {
-    gpio_set_function(AUDIO_PIN, GPIO_FUNC_PWM);
-    const uint slice_num = pwm_gpio_to_slice_num(AUDIO_PIN);
-    const uint chan = pwm_gpio_to_channel(AUDIO_PIN);
+    gpio_set_function(board.audio, GPIO_FUNC_PWM);
+    //strongest drive: the pin's own resistance (different high vs low) stays small next to the filter's first resistor
+    gpio_set_drive_strength(board.audio, GPIO_DRIVE_STRENGTH_12MA);
+    const uint slice_num = pwm_gpio_to_slice_num(board.audio);
+    const uint chan = pwm_gpio_to_channel(board.audio);
 
     const uint32_t per_sample = SAMPLE_RATE * PWM_PER_SAMPLE;
     pwm_period = (clock_get_hz(clk_sys) + per_sample / 2) / per_sample;
@@ -164,6 +225,196 @@ static void init_audio_pwm() {
     }
 }
 
+//samples mixed into the DMA buffers but not played yet; call with interrupts off or from an interrupt
+static uint32_t queued_samples() {
+    uint32_t queued = 0;
+    for (int i = 0; i < 2; i++) {
+        if (dma_channel_is_busy(dma_chan[i])) {
+            queued += (dma_channel_hw_addr(dma_chan[i])->transfer_count & DMA_CH0_TRANS_COUNT_COUNT_BITS) / PWM_PER_SAMPLE;
+        } else if (!dma_channel_get_irq0_status(dma_chan[i])) {
+            queued += BUFFER_SIZE;  //refilled and waiting; a finished one still waiting for its refill holds nothing
+        }
+    }
+    return queued;
+}
+
+//the song sample at the output pin right now
+static uint32_t song_output_pos() {
+    return (song.pos + song.len - queued_samples() % song.len) % song.len;
+}
+
+//from the start of the song
+static void start_song(int id) {
+    cur_song = id;
+    stream_start(&song, &songs[id]);
+    song_slew = 0;
+}
+
+//so the output is at out_pos right now
+static void join_song(int id, uint32_t out_pos) {
+    start_song(id);
+    song.pos = (out_pos + queued_samples()) % song.len;
+}
+
+//send the song, the position at the output, this console's request and its pause state; both
+//consoles do this every sync period. The position comes first: A needs B's before acting on B's request.
+static void broadcast_song() {
+    const uint32_t pos = song_output_pos();
+    for (int shift = 20; shift >= 0; shift -= 4) mp_send_msg_packed(mp_msg_music_pos, (pos >> shift) & 0xF);
+    mp_send_msg_packed(mp_msg_music_now, cur_song | (cur_game ? WANT_GAME : 0));
+    mp_send_msg_packed(mp_msg_music_want, my_want);
+    sent_paused = song_paused;
+    mp_send_msg_packed(mp_msg_music_pause, sent_paused);
+}
+
+//a game's song > a game's silence (its start jingle and its crash) > a menu's song or silence
+//(between menus the newest wins, so screen transitions are silent like on one console) > nothing yet
+static int want_rank(uint8_t want) {
+    if ((want & 7) == NO_WANT) return 0;
+    if (want & WANT_GAME) return (want & 7) == SILENCE_SONG ? 2 : 3;
+    return 1;
+}
+
+//where the other console's song is now, from its last report
+static uint32_t peer_pos_now() {
+    const uint32_t us = time_us_32() - peer_pos_us;
+    return peer_pos + LINK_DELAY + (uint32_t)((uint64_t)us * SAMPLE_RATE / 1000000);
+}
+
+//pick the song; only the leader does. newest_is_peer: the other console's request just changed
+static void choose_song(bool newest_is_peer) {
+    const uint8_t mine = my_want & 7, theirs = peer_want & 7;
+    const int rank_mine = want_rank(my_want), rank_theirs = want_rank(peer_want);
+    int next;
+
+    if (!peer_present || in_game_mine() != in_game_theirs()) {
+        //alone, or the only one in a game: play our own, and the other console copies it
+        next = mine;
+    } else if (rank_mine != rank_theirs) {
+        next = rank_mine > rank_theirs ? mine : theirs;
+    } else if (mine == theirs) {
+        next = mine;
+    } else if (rank_mine == 3 && (cur_song == mine || cur_song == theirs)) {
+        //both playing a game: whoever started first keeps their song, and the other takes it as its own
+        next = cur_song;
+        my_want = cur_song | WANT_GAME;
+    } else {
+        //both in menus: the latest request wins, so the options page previews songs on both
+        next = newest_is_peer ? theirs : mine;
+    }
+    cur_game = (next == mine ? rank_mine : rank_theirs) == 3;
+    if (next == NO_WANT) next = SILENCE_SONG;
+
+    if (next == cur_song) return;
+    //the other console may already be playing it: join rather than restart
+    if (peer_present && peer_song == next) join_song(next, peer_pos_now());
+    else start_song(next);
+    if ((board_is_b || !quiet_ticks) && !music_off) broadcast_song();
+}
+
+//the other console's request, sent on every change and every sync period
+void sound_peer_want(uint8_t want) {
+    if (!audio_ready || music_off) return;
+    if (!board_is_b) peer_silent = 0;  //B hears A through its "now playing" instead
+    if (want == peer_want && (board_is_b || peer_present)) return;
+
+    //B just appearing counts as its newest request, unless A is the one starting up or turning its music on
+    const bool newest_is_peer = peer_present || !quiet_ticks;
+    if (!board_is_b) {
+        peer_present = true;
+        quiet_ticks = 0;  //A knows where B is now, so it can speak
+    }
+    peer_want = want;
+    //a console entering or leaving a game can hand the lead over; the leader picks again
+    if (leading()) choose_song(newest_is_peer);
+}
+
+void sound_peer_pause(uint8_t paused) {
+    if (!audio_ready || music_off) return;
+    peer_paused = paused & 1;
+}
+
+void sound_peer_pos_nibble(uint8_t nibble) {
+    pos_acc = ((pos_acc << 4) | nibble) & 0xFFFFFF;
+    if (pos_nibbles < 7) pos_nibbles++;
+}
+
+//the other console turned its music off: carry on alone
+static void forget_peer() {
+    peer_present = false;
+    peer_paused = false;
+    peer_want = NO_WANT;
+    peer_silent = PEER_TIMEOUT;
+    peer_song = -1;
+    song_slew = 0;
+}
+
+void sound_peer_off() {
+    if (!audio_ready || music_off) return;
+    forget_peer();
+    choose_song(false);
+}
+
+//the other console is playing song (bit 3: a game's) at the position just received.
+//The leader notes it, to join it later. The follower joins it or corrects toward it.
+void sound_peer_now(uint8_t now) {
+    const bool whole = pos_nibbles == 6;  //a lost or extra nibble makes the position garbage
+    pos_nibbles = 0;
+    if (!whole || !audio_ready || music_off) return;
+
+    uint8_t id = now & 7;
+    if (id >= NUM_SONGS) id = SILENCE_SONG;
+    peer_song = id;
+    peer_pos = pos_acc;
+    peer_pos_us = time_us_32();
+
+    if (board_is_b) {
+        peer_silent = 0;
+        const bool appeared = !peer_present;
+        peer_present = true;
+        if (appeared && leading()) choose_song(false);
+    }
+    if (leading()) return;
+
+    //in a game, take the game song we're hearing as our own, so it stays if the other leaves its game first
+    if (in_game_mine() && (now & WANT_GAME)) my_want = id | WANT_GAME;
+    cur_game = now & WANT_GAME;
+
+    const uint32_t target = (pos_acc + LINK_DELAY) % (uint32_t)(songs[id].end - songs[id].data);
+    if (id != cur_song) {
+        join_song(id, target);
+        return;
+    }
+    if (peer_paused && !in_game_mine()) return;  //both held in place while copying a paused game
+
+    int32_t err = (int32_t)song_output_pos() - (int32_t)target;
+    if (err > (int32_t)song.len / 2) err -= song.len;
+    if (err < -(int32_t)song.len / 2) err += song.len;
+
+    if (err > SYNC_JUMP || err < -SYNC_JUMP) join_song(id, target);
+    else if (err > SYNC_DEADBAND || err < -SYNC_DEADBAND) song_slew = -err;
+    else song_slew = 0;
+}
+
+//every SYNC_EVERY buffers: both consoles send what they're playing and repeat their request,
+//so the other learns it after a restart
+static void sync_tick() {
+    if (music_off) return;
+
+    if (peer_silent < PEER_TIMEOUT && ++peer_silent == PEER_TIMEOUT) {
+        const bool was_present = peer_present;
+        forget_peer();
+        if (was_present) choose_song(false);
+    }
+
+    if (!board_is_b && quiet_ticks) {
+        quiet_ticks--;
+        return;
+    }
+
+    broadcast_song();
+}
+
 //DMA interrupt handler: the other channel is already playing (chained),
 //so re-arm the one that finished and refill its buffer
 static void __not_in_flash_func(dma_audio_handler)() {
@@ -173,6 +424,17 @@ static void __not_in_flash_func(dma_audio_handler)() {
         dma_channel_set_read_addr(dma_chan[i], audiobuffer[i], false);
         fill_audio_buffer(i);
     }
+
+    //a pause goes out right away, so a console copying this game pauses with it
+    if (song_paused != sent_paused && !music_off) {
+        sent_paused = song_paused;
+        mp_send_msg_packed(mp_msg_music_pause, sent_paused);
+    }
+
+    if (++sync_count >= SYNC_EVERY) {
+        sync_count = 0;
+        sync_tick();
+    }
 }
 
 static void init_audio_dma() {
@@ -181,7 +443,7 @@ static void init_audio_dma() {
     fill_audio_buffer(0);
     fill_audio_buffer(1);
 
-    const uint slice_num = pwm_gpio_to_slice_num(AUDIO_PIN);
+    const uint slice_num = pwm_gpio_to_slice_num(board.audio);
 
     dma_chan[0] = dma_claim_unused_channel(true);
     dma_chan[1] = dma_claim_unused_channel(true);
@@ -201,7 +463,10 @@ static void init_audio_dma() {
     irq_set_exclusive_handler(DMA_IRQ_0, dma_audio_handler);
     irq_set_enabled(DMA_IRQ_0, true);
 
+    const uint32_t irq = save_and_disable_interrupts();
     dma_channel_start(dma_chan[0]);
+    audio_ready = true;
+    restore_interrupts(irq);
 }
 
 void init_audio() {
@@ -220,8 +485,22 @@ void play_audio(int id, int is_sfx) {
         }
     } else {
         //FAST_MODE leaves out every song after THEMEA
-        if (id < 0 || id >= (int)(sizeof(songs) / sizeof(songs[0]))) id = SILENCE_SONG;
-        stream_start(&song, &songs[id]);
+        if (id < 0 || id >= (int)NUM_SONGS) id = SILENCE_SONG;
+        //everything asked for on the game screen counts as the game's, including the silence
+        //during its start jingle and its crash
+        my_want = id | (cur_screen == game_screen ? WANT_GAME : 0);
+
+        const bool off = song_choice == SILENCE_SONG;
+        if (off != music_off) {
+            music_off = off;
+            forget_peer();
+            if (off) mp_send_msg(mp_msg_music_off);
+            else quiet_ticks = PEER_TIMEOUT;  //A: hear where B is before taking over the shared song again
+        }
+
+        //a song keeps playing when it's asked for again; going through silence restarts it
+        if (!music_off) mp_send_msg_packed(mp_msg_music_want, my_want);
+        if (leading()) choose_song(false);
     }
     restore_interrupts(irq);
 }

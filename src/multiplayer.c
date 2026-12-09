@@ -7,16 +7,14 @@
 #include "multiplayer.h"
 #include "tetris.h"
 #include "main.h"
+#include "board.h"
+#include "sound.h"
 
-#define UART_INST uart1
-#define UART_TX_PIN 40
-#define UART_RX_PIN 41
+//both consoles' UART pins (see board.c) are on uart0
+#define UART_INST uart0
+#define UART_IRQ UART_IRQ_NUM(UART_INST)
 
 #define DEFAULT_BAUD 115200
-
-//init uart hardware
-//note:change UART1_IRQ if you use uart0
-#define UART_IRQ UART1_IRQ
 
 static volatile bool awaiting_ping_pong = false;
 static volatile bool received_pong = false;
@@ -135,7 +133,27 @@ static void mp_on_uart_irq() {
 				if (grav_opt_parts == 3 && grav_opt_temp > mp_level_timer) mp_level_timer_effective = grav_opt_temp;
 				break;
 
-            default:               
+			case mp_msg_music_want:
+				sound_peer_want(arg);
+				break;
+
+			case mp_msg_music_pos:
+				sound_peer_pos_nibble(arg);
+				break;
+
+			case mp_msg_music_now:
+				sound_peer_now(arg);
+				break;
+
+			case mp_msg_music_off:
+				sound_peer_off();
+				break;
+
+			case mp_msg_music_pause:
+				sound_peer_pause(arg);
+				break;
+
+            default:
                 break;
         }
 	}
@@ -143,9 +161,10 @@ static void mp_on_uart_irq() {
 
 void mp_uart_init() {
 	uart_init(UART_INST, DEFAULT_BAUD);
-	gpio_set_function(UART_TX_PIN, GPIO_FUNC_UART);
-	gpio_set_function(UART_RX_PIN, GPIO_FUNC_UART);
-	gpio_pull_up(UART_RX_PIN);  //unplugged reads as an idle line instead of a constant break
+	//UART_FUNCSEL_NUM picks the RP2350's alternate UART function for pins 30/31
+	gpio_set_function(board.uart_tx, UART_FUNCSEL_NUM(UART_INST, board.uart_tx));
+	gpio_set_function(board.uart_rx, UART_FUNCSEL_NUM(UART_INST, board.uart_rx));
+	gpio_pull_up(board.uart_rx);  //unplugged reads as an idle line instead of a constant break
 
 	//disable fifo thresholds/tweaks, use default settings
 	uart_set_format(UART_INST, 8, 1, UART_PARITY_NONE);

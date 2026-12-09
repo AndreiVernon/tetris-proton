@@ -6,6 +6,7 @@
 #include "graphics.h"
 #include "sound.h"
 #include "multiplayer.h"
+#include "board.h"
 
 screen_t cur_screen;
 
@@ -103,7 +104,6 @@ void main_menu_loop() {
     play_audio(SILENCE_SONG, false);
 }
 
-#define DOUBLE_PRESS_MS 400  //two select presses this close together switch between the options pages
 
 //brightness in percent of the default
 static const uint16_t brightness_levels[] = {25, 35, 45, 55, 65, 75, 85, 100, 141, 200, 250};
@@ -333,8 +333,6 @@ static bool main_options_input(int *cur_sel) {
 void options_loop() {
     int cur_sel = 0;
     bool display_page = false;
-    bool select_pending = false;
-    uint32_t last_select_ms = 0;
     max_refresh_hz = display_max_refresh(brightness_value(), bit_depth);
 
     render_options(cur_sel);
@@ -345,18 +343,11 @@ void options_loop() {
     while (1) {
         get_inputs();
 
-        //two select presses in a row switch between the main and display pages
+        //select switches between the main and display pages
         if (cur_inputs.select) {
-            uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-            if (select_pending && now_ms - last_select_ms <= DOUBLE_PRESS_MS) {
-                display_page = !display_page;
-                cur_sel = 0;
-                select_pending = false;
-                play_audio(CLEAR4_SFX, true);
-            } else {
-                select_pending = true;
-                last_select_ms = now_ms;
-            }
+            display_page = !display_page;
+            cur_sel = 0;
+            play_audio(CLEAR4_SFX, true);
         }
 
         if (display_page) {
@@ -485,16 +476,17 @@ void game_over_loop() {
 int main() {
     //before any peripheral init: PIO, PWM and UART dividers are computed from clk_sys
     //set_sys_clock_khz(200000, true);
-    
-    stdio_init_all();
+
+    //no stdio_init_all(): nothing prints, and its UART (uart0 on GPIO 0/1) would share uart0 with multiplayer
+    board_detect();
 
     pio_init();
     multicore_launch_core1(pio_loop);
     apply_display_settings();  //the driver starts at 100% brightness
 
     init_inputs();
+    mp_uart_init();  //before the audio: its interrupt sends the music sync
     init_audio();
-    mp_uart_init();
 
     init_game_blank();
 
