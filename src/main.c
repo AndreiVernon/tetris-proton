@@ -27,7 +27,7 @@ void main_menu_loop() {
     else fade(600, 1);
     initial_boot = false;
 
-    if (song_choice != SILENCE_SONG) play_audio(TITLE_SONG, false);
+    play_audio(TITLE_SONG, false);
 
     while (1) {
         main_menu_loop_start:
@@ -101,7 +101,7 @@ void main_menu_loop() {
         cur_screen = options_screen;
     }
 
-    play_audio(SILENCE_SONG, false);
+    if (cur_screen != options_screen) play_audio(SILENCE_SONG, false);
 }
 
 
@@ -131,8 +131,7 @@ static float brightness_value() {
     return brightness_levels[brightness_level] / 100.0f;
 }
 
-static void reset_options() {
-    song_choice = SONG_CHOICE_DEFAULT;
+static void reset_game_options() {
     hard_drop_dir = HARD_DROP_DIR_DEF;
     start_level = START_LEVEL_DEF;
     fixed_level_system = FIXED_LEVEL_SYSTEM_DEF;
@@ -261,16 +260,16 @@ static bool display_options_input(int *cur_sel) {
 
     return false;
 }
-//main page: 0 - song, 1 - hard drop dir, 2 - starting level, 3 - goal (variable vs fixed),
-//4 - mp gravity time, 5 - back, 6 - reset
-//returns true to leave the options
-static bool main_options_input(int *cur_sel) {
-    move_selection(cur_sel, 7);
+//game page: 0 - hard drop dir, 1 - starting level, 2 - goal (variable vs fixed),
+//3 - mp gravity time, 4 - back, 5 - reset
+//returns true to go back to the options menu
+static bool game_options_input(int *cur_sel) {
+    move_selection(cur_sel, 6);
     const int sel = *cur_sel;
 
     //numerical adjustment
     if (cur_inputs.left || cur_inputs.right) {
-        if (sel == 2) {
+        if (sel == 1) {
             if (cur_inputs.left && start_level > 1) {
                 start_level--;
                 play_audio(MOVE_SFX, true);
@@ -282,7 +281,7 @@ static bool main_options_input(int *cur_sel) {
             }
         }
 
-        if (sel == 4) {
+        if (sel == 3) {
             if (cur_inputs.left && mp_level_timer > 1) {
                 mp_level_timer--;
                 play_audio(MOVE_SFX, true);
@@ -298,31 +297,23 @@ static bool main_options_input(int *cur_sel) {
     //specific options adjustment
     if (cur_inputs.left_edge || cur_inputs.right_edge) {
         if (sel == 0) {
-            if (cur_inputs.left_edge) song_choice = (song_choice - 1 + 4) % 4;
-            if (cur_inputs.right_edge) song_choice = (song_choice + 1 + 4) % 4;
-            play_audio(song_choice, false);
-        }
-
-        if (sel == 1) {
             hard_drop_dir = !hard_drop_dir;
             play_audio(SWITCH_OPTION_SFX, true);
         }
 
-        if (sel == 3) {
+        if (sel == 2) {
             fixed_level_system = !fixed_level_system;
             play_audio(SWITCH_OPTION_SFX, true);
         }
     }
 
-    if (sel == 6 && (cur_inputs.a || cur_inputs.start)) {
-        int prev_song = song_choice;
-        reset_options();
-        if (song_choice != prev_song) play_audio(song_choice, false);
+    if (sel == 5 && (cur_inputs.a || cur_inputs.start)) {
+        reset_game_options();
         play_audio(SELECT_OPTION_SFX, true);
     }
 
     //go back
-    if ((sel == 5 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
+    if ((sel == 4 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
         play_audio(SELECT_OPTION_SFX, true);
         return true;
     }
@@ -330,46 +321,122 @@ static bool main_options_input(int *cur_sel) {
     return false;
 }
 
+static bool step_volume(int *volume) {
+    const int next = *volume + (cur_inputs.right_edge ? VOLUME_STEP : -VOLUME_STEP);
+    if (next < 0 || next > VOLUME_MAX) return false;
+    *volume = next;
+    return true;
+}
+
+//audio page: 0 - music (song choice), 1 - music volume, 2 - sfx volume, 3 - back, 4 - reset
+//returns true to go back to the options menu
+static bool audio_options_input(int *cur_sel) {
+    move_selection(cur_sel, 5);
+    const int sel = *cur_sel;
+
+    if (cur_inputs.left_edge || cur_inputs.right_edge) {
+        if (sel == 0) {
+            if (cur_inputs.left_edge) song_choice = (song_choice - 1 + 4) % 4;
+            if (cur_inputs.right_edge) song_choice = (song_choice + 1 + 4) % 4;
+            audio_settings_changed();
+        }
+
+        if (sel == 1) {
+            if (step_volume(&song_volume)) audio_settings_changed();
+            else play_audio(PIECE_LOCK_SFX, true);
+        }
+
+        if (sel == 2) {
+            if (step_volume(&sfx_volume)) {
+                audio_settings_changed();
+                play_audio(MOVE_SFX, true);  //at the new volume
+            } else {
+                play_audio(PIECE_LOCK_SFX, true);
+            }
+        }
+    }
+
+    if (sel == 4 && (cur_inputs.a || cur_inputs.start)) {
+        reset_audio_settings();
+        play_audio(SELECT_OPTION_SFX, true);
+    }
+
+    if ((sel == 3 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
+        play_audio(SELECT_OPTION_SFX, true);
+        return true;
+    }
+
+    return false;
+}
+
+typedef enum {
+    options_menu,
+    game_options,
+    audio_options,
+    display_options,
+} options_page_t;
+
+#define OPTIONS_MENU_ITEMS 4
+
 void options_loop() {
+    options_page_t page = options_menu;
     int cur_sel = 0;
-    bool display_page = false;
     max_refresh_hz = display_max_refresh(brightness_value(), bit_depth);
 
-    render_options(cur_sel);
+    render_options_menu(cur_sel);
     fade(250, 1);
 
-    play_audio(song_choice, false);
+    play_audio(TITLE_SONG, false);
 
     while (1) {
+        const options_page_t prev_page = page;
         get_inputs();
 
-        //select switches between the main and display pages
-        if (cur_inputs.select) {
-            display_page = !display_page;
-            cur_sel = 0;
-            play_audio(CLEAR4_SFX, true);
-        }
-
-        if (display_page) {
-            if (display_options_input(&cur_sel)) {
-                display_page = false;
-                cur_sel = 0;
+        if (page == options_menu) {
+            move_selection(&cur_sel, OPTIONS_MENU_ITEMS);
+            if (cur_inputs.b || (cur_sel == 3 && (cur_inputs.a || cur_inputs.start))) {
+                play_audio(SELECT_OPTION_SFX, true);
+                break;
             }
-        } else if (main_options_input(&cur_sel)) {
-            break;
+            if (cur_inputs.a || cur_inputs.start) {
+                page = cur_sel == 0 ? game_options : cur_sel == 1 ? audio_options : display_options;
+                cur_sel = 0;
+                play_audio(SELECT_OPTION_SFX, true);
+            }
+        } else {
+            bool back = false;
+            if (page == game_options) back = game_options_input(&cur_sel);
+            if (page == audio_options) back = audio_options_input(&cur_sel);
+            if (page == display_options) back = display_options_input(&cur_sel);
+            if (back) {
+                cur_sel = page == game_options ? 0 : page == audio_options ? 1 : 2;
+                page = options_menu;
+            }
         }
 
-        if (display_page) {
-            render_display_options(cur_sel, brightness_levels[brightness_level],
-                                   refresh_setting ? refresh_setting : max_refresh_hz,
-                                   bit_depth, TEST_SPEED);
-        } else {
-            render_options(cur_sel);
+        if ((page == audio_options) != (prev_page == audio_options)) {
+            play_audio(page == audio_options ? PREVIEW_SONG : TITLE_SONG, false);
+        }
+
+        switch (page) {
+            case options_menu:
+                render_options_menu(cur_sel);
+                break;
+            case game_options:
+                render_game_options(cur_sel);
+                break;
+            case audio_options:
+                render_audio_options(cur_sel);
+                break;
+            case display_options:
+                render_display_options(cur_sel, brightness_levels[brightness_level],
+                                       refresh_setting ? refresh_setting : max_refresh_hz,
+                                       bit_depth, TEST_SPEED);
+                break;
         }
         wait_and_push_frame();
     }
 
-    play_audio(SILENCE_SONG, false);
     cur_screen = title_screen;
 }
 void game_over_loop() {
@@ -392,7 +459,7 @@ void game_over_loop() {
     render_game_over(cur_sel, false, game_was_mp);
     fade(250, 1);
 
-    if (song_choice != SILENCE_SONG) play_audio(ENDING_SONG, false);
+    play_audio(ENDING_SONG, false);
 
     while (1) {
         game_over_loop_start:
@@ -477,7 +544,7 @@ int main() {
     //before any peripheral init: PIO, PWM and UART dividers are computed from clk_sys
     //set_sys_clock_khz(200000, true);
 
-    //no stdio_init_all(): nothing prints, and its UART (uart0 on GPIO 0/1) would share uart0 with multiplayer
+    //no stdio_init_all(): its UART would share uart0 with multiplayer
     board_detect();
 
     pio_init();

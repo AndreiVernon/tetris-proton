@@ -449,73 +449,93 @@ void render_main_menu(int cur_sel, bool mp_wait) {
     draw_text("options", 32, 7, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
-void render_options(int cur_sel) {
-    //0 - song
-    //1 - hard drop dir
-    //2 - starting level
-    //3 - goal (variable vs fixed)
-    //4 - mp gravity time
-    //5 - back
-    //6 - reset
+static void draw_option(const char *label, const char *value, int y, bool selected) {
+    char text[40];
+    draw_text(label, 2, y, -1, false, false, I_PIECE);
+    if (selected) snprintf(text, sizeof(text), "<%s>", value);
+    else snprintf(text, sizeof(text), "%s", value);
+    draw_text(text, 62, y, 1, false, false, selected ? SELECTED_TEXT : UNSELECTED_TEXT);
+}
 
-    char text[32];
-    char text2[40];
+void render_options_menu(int cur_sel) {
+    //0 - game
+    //1 - audio
+    //2 - display
+    //3 - back
 
     display_clear();
 
     draw_text("options", 32, 56, 0, true, false, O_PIECE);
 
-    draw_text("music:", 2, 46, -1, false, false, I_PIECE);
-    switch (song_choice) {
-        case SILENCE_SONG:
-            strcpy(text, "off");
-            break;
-        case THEMEA_SONG:
-            strcpy(text, "song a");
-            break;
-        case THEMEB_SONG:
-            strcpy(text, "song B");
-            break;
-        case THEMEC_SONG:
-            strcpy(text, "song C");
-            break;
-        default:
-            strcpy(text, "");
-            break;
-    }
-    if (cur_sel == 0) snprintf(text2, sizeof(text2), "<%s>", text);
-    else strcpy(text2, text);
-    draw_text(text2, 62, 46, 1, false, false, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("game", 32, 40, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("audio", 32, 32, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("display", 32, 24, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("back", 32, 9, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
+}
 
-    draw_text("hard drop:", 2, 39, -1, false, false, I_PIECE);
-    if (!hard_drop_dir) strcpy(text, "dwn");
-    else strcpy(text, "up");
-    if (cur_sel == 1) snprintf(text2, sizeof(text2), "<%s>", text);
-    else strcpy(text2, text);
-    draw_text(text2, 62, 39, 1, false, false, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+void render_game_options(int cur_sel) {
+    //0 - hard drop dir
+    //1 - starting level
+    //2 - goal (variable vs fixed)
+    //3 - mp gravity time
+    //4 - back
+    //5 - reset
 
-    draw_text("start level:", 2, 32, -1, false, false, I_PIECE);
+    char text[32];
+
+    display_clear();
+
+    draw_text("game", 32, 56, 0, true, false, O_PIECE);
+
+    draw_option("hard drop:", hard_drop_dir ? "up" : "dwn", 46, cur_sel == 0);
+
     snprintf(text, sizeof(text), "%02d", start_level);
-    if (cur_sel == 2) snprintf(text2, sizeof(text2), "<%s>", text);
-    else strcpy(text2, text);
-    draw_text(text2, 62, 32, 1, false, false, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_option("start level:", text, 39, cur_sel == 1);
 
-    draw_text("goal:", 2, 25, -1, false, false, I_PIECE);
-    if (fixed_level_system) strcpy(text, "fixed");
-    else strcpy(text, "variable");
-    if (cur_sel == 3) snprintf(text2, sizeof(text2), "<%s>", text);
-    else strcpy(text2, text);
-    draw_text(text2, 62, 25, 1, false, false, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_option("goal:", fixed_level_system ? "fixed" : "variable", 32, cur_sel == 2);
 
-    draw_text("grav time:", 2, 18, -1, false, false, I_PIECE);
     if (mp_level_timer > 0 && mp_level_timer < 41) snprintf(text, sizeof(text), "%02d", mp_level_timer);
     else strcpy(text, "off");
-    if (cur_sel == 4) snprintf(text2, sizeof(text2), "<%s>", text);
-    else strcpy(text2, text);
-    draw_text(text2, 62, 18, 1, false, false, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_option("grav time:", text, 25, cur_sel == 3);
 
-    draw_text("back", 32, 9, 0, false, cur_sel == 5, cur_sel == 5 ? SELECTED_TEXT : UNSELECTED_TEXT);
-    draw_text("reset", 32, 2, 0, false, cur_sel == 6, cur_sel == 6 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("back", 32, 9, 0, false, cur_sel == 4, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("reset", 32, 2, 0, false, cur_sel == 5, cur_sel == 5 ? SELECTED_TEXT : UNSELECTED_TEXT);
+}
+
+static void volume_text(char *text, size_t size, int volume) {
+    if (volume) snprintf(text, size, "%d", volume);
+    else snprintf(text, size, "off");
+}
+
+void render_audio_options(int cur_sel) {
+    //0 - music (song choice)
+    //1 - music volume
+    //2 - sfx volume
+    //3 - back
+    //4 - reset
+
+    char text[32];
+
+    display_clear();
+
+    draw_text("audio", 32, 56, 0, true, false, O_PIECE);
+
+    switch (song_choice) {
+        case THEMEA_SONG: strcpy(text, "song a"); break;
+        case THEMEB_SONG: strcpy(text, "song B"); break;
+        case THEMEC_SONG: strcpy(text, "song C"); break;
+        default: strcpy(text, "off"); break;
+    }
+    draw_option("music:", text, 46, cur_sel == 0);
+
+    volume_text(text, sizeof(text), song_volume);
+    draw_option("music vol:", text, 39, cur_sel == 1);
+
+    volume_text(text, sizeof(text), sfx_volume);
+    draw_option("sfx vol:", text, 32, cur_sel == 2);
+
+    draw_text("back", 32, 9, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("reset", 32, 2, 0, false, cur_sel == 4, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 //draws a piece in its spawn rotation with its lowest, leftmost block at (x, y), clipped to the

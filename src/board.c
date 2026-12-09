@@ -4,11 +4,9 @@
 //tied to GND on console A and 3V3 on console B; unconnected reads as A
 #define STRAP_PIN 47
 
-//both consoles share a breadboard, A on the left. GPIO n on header 2 is in the same row as GPIO 47-n
-//on header 1, so A's header-1 pins face B's header-2 pins: each UART line is one straight resistor
-//(A30-B17, A31-B16) and both audio filters sit in the middle next to the jack.
-//avoided: 21-26 (onboard buttons and LEDs), 0-1 (default stdio UART), 40-47 for the 5 V NES data line
-//(the ADC pins aren't 5 V tolerant)
+//B's pins mirror A's across the breadboard (GPIO n on header 2 faces GPIO 47-n on header 1), so the
+//UART lines and both audio filters sit in the middle.
+//avoided: 21-26 (onboard buttons and LEDs), 0-1 (stdio UART), 40-47 for NES data (not 5 V tolerant)
 static const board_pins_t pins_a = {
     .audio = 27,
     .uart_tx = 30, .uart_rx = 31,

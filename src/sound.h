@@ -28,6 +28,11 @@
 #define SOFT_DROP_SFX 14
 #define GAME_WIN_SFX 15
 
+#define CHOSEN_SONG 6   //song_choice, followed when it changes
+#define PREVIEW_SONG 7  //audio page preview of song_choice; outranks other menu music
+
+#define VOLUME_MAX 100
+#define VOLUME_STEP 10
 #define SONG_VOLUME_DEFAULT 70
 #define SFX_VOLUME_DEFAULT 100
 #define SONG_CHOICE_DEFAULT THEMEA_SONG
@@ -39,11 +44,17 @@ extern int song_choice;
 void init_audio();
 void play_audio(int id, int is_sfx);
 
-//music sync messages from the other console, called from the UART interrupt
+//call after changing song_choice, song_volume or sfx_volume
+void audio_settings_changed();
+void reset_audio_settings();
+
+//called from the UART interrupt
 void sound_peer_want(uint8_t want);
 void sound_peer_pos_nibble(uint8_t nibble);
 void sound_peer_now(uint8_t now);
 void sound_peer_off();
 void sound_peer_pause(uint8_t paused);
+void sound_peer_settings(uint8_t nibble);
+void sound_peer_settings_end(uint8_t flags);
 
 #endif

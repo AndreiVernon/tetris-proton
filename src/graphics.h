@@ -10,7 +10,9 @@ void wait_and_push_frame();
 
 void render_frame();
 void render_main_menu(int cur_sel, bool mp_wait);
-void render_options(int cur_sel);
+void render_options_menu(int cur_sel);
+void render_game_options(int cur_sel);
+void render_audio_options(int cur_sel);
 void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz, int bits, int speed);
 void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp);
 void render_pause(int cur_sel);

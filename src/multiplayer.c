@@ -10,7 +10,6 @@
 #include "board.h"
 #include "sound.h"
 
-//both consoles' UART pins (see board.c) are on uart0
 #define UART_INST uart0
 #define UART_IRQ UART_IRQ_NUM(UART_INST)
 
@@ -153,6 +152,14 @@ static void mp_on_uart_irq() {
 				sound_peer_pause(arg);
 				break;
 
+			case mp_msg_settings:
+				sound_peer_settings(arg);
+				break;
+
+			case mp_msg_settings_end:
+				sound_peer_settings_end(arg);
+				break;
+
             default:
                 break;
         }
@@ -161,7 +168,7 @@ static void mp_on_uart_irq() {
 
 void mp_uart_init() {
 	uart_init(UART_INST, DEFAULT_BAUD);
-	//UART_FUNCSEL_NUM picks the RP2350's alternate UART function for pins 30/31
+	//UART_FUNCSEL_NUM: pins 30/31 and 16/17 use the RP2350's alternate UART function
 	gpio_set_function(board.uart_tx, UART_FUNCSEL_NUM(UART_INST, board.uart_tx));
 	gpio_set_function(board.uart_rx, UART_FUNCSEL_NUM(UART_INST, board.uart_rx));
 	gpio_pull_up(board.uart_rx);  //unplugged reads as an idle line instead of a constant break

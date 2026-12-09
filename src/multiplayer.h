@@ -13,11 +13,13 @@ typedef enum {
 	mp_msg_level_opt   = 0x06,
 	mp_msg_grav_opt    = 0x07,
 	mp_msg_grav_opt_hi = 0x08,
-	mp_msg_music_want  = 0x09, //both ways: song asked for, bit 3 = from a game
-	mp_msg_music_pos   = 0x0A, //both ways: one nibble of the song position, high first, 6 per update
-	mp_msg_music_now   = 0x0B, //both ways: song playing at the position just sent, bit 3 = a game's
-	mp_msg_music_off   = 0x0C, //both ways: music turned off here, play as if alone
-	mp_msg_music_pause = 0x0D, //both ways: 1 = this console's game is paused
+	mp_msg_music_want  = 0x09, //bit 3 = from a game
+	mp_msg_music_pos   = 0x0A, //6 nibbles, high first
+	mp_msg_music_now   = 0x0B, //song at the position just sent, bit 3 = a game's
+	mp_msg_music_off   = 0x0C,
+	mp_msg_music_pause = 0x0D,
+	mp_msg_settings    = 0x0E, //song choice, music vol, sfx vol
+	mp_msg_settings_end= 0x0F, //arg = flags
 } mp_msg_t;
 
 extern volatile bool received_ping;

@@ -1237,7 +1237,7 @@ void game_loop() {
     uint32_t last_conn_check_ms = to_ms_since_boot(get_absolute_time());
     uint32_t last_ping_ms = last_conn_check_ms - PING_INTERVAL_MS;  //ping on the first frame
 
-    play_audio(song_choice, false);
+    play_audio(CHOSEN_SONG, false);
 
     while (game_over == 0) {
         get_inputs();
