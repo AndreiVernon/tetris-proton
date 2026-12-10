@@ -9,6 +9,7 @@ X-sleep / restart via controller inputs
 -visual effect for line clear
 -more gamemodes and choose between them when selecting multi / singleplayer
 --multiplayer time attack mode (highest score in given time)
+-rip better song C - make that song B and current B -> C
 
 ------
 X-score

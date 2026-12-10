@@ -18,8 +18,10 @@ bool initial_boot = true;
 
 static void move_selection(int *cur_sel, int num_opts);
 
-//on the title screen with no input this long; an idle mode would go before it
-#define AUTO_SLEEP_MS (5 * 60 * 1000)
+//on the title screen with no input this long, then at the end of the title song's current play,
+//the fade out finishing as it ends; an idle mode would go before it
+#define AUTO_SLEEP_MS (60 * 1000)
+#define SLEEP_FADE_MS 250
 
 static volatile int power_request = -1;  //from the other console, -1 for none
 static volatile bool wake_request;
@@ -42,8 +44,8 @@ static void restart() {
 }
 
 //black and silent until a button on either console
-static void sleep_loop() {
-    fade(250, 0);
+static void sleep_loop(int fade_ms) {
+    fade(fade_ms, 0);
     sound_sleep(true);
     wake_request = false;
     bool released = false;  //the press that chose sleep can still be held
@@ -85,7 +87,7 @@ static bool power_menu_loop() {
             play_audio(SELECT_OPTION_SFX, true);
             mp_send_msg_packed(mp_msg_ctrl, cur_sel == 0 ? mp_ctrl_power_sleep : mp_ctrl_power_restart);
             if (cur_sel == 1) restart();
-            sleep_loop();
+            sleep_loop(SLEEP_FADE_MS);
             return true;
         }
 
@@ -127,13 +129,17 @@ void main_menu_loop() {
             slept = power_menu_loop();
             away = true;
         } else if (now_ms - last_input_ms >= AUTO_SLEEP_MS) {
-            sleep_loop();
-            slept = away = true;
+            //without the title song (music off, or the other console's game music), right away
+            const int song_left = sound_title_ms_left();
+            if (song_left < 0 || song_left <= SLEEP_FADE_MS) {
+                sleep_loop(song_left < 0 ? SLEEP_FADE_MS : song_left);
+                slept = away = true;
+            }
         }
 
         if (power_request == mp_ctrl_power_restart) restart();
         if (power_request == mp_ctrl_power_sleep) {
-            sleep_loop();
+            sleep_loop(SLEEP_FADE_MS);
             slept = away = true;
         }
 

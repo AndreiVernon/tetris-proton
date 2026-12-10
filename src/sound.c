@@ -576,6 +576,16 @@ void audio_settings_changed() {
     restore_interrupts(irq);
 }
 
+int sound_title_ms_left() {
+    const uint32_t irq = save_and_disable_interrupts();
+    int ms = -1;
+    if (cur_song == TITLE_SONG && !music_off && !song_paused) {
+        ms = (int)((uint64_t)(song.len - song_output_pos()) * 1000 / SAMPLE_RATE);
+    }
+    restore_interrupts(irq);
+    return ms;
+}
+
 void sound_sleep(bool asleep) {
     const uint32_t irq = save_and_disable_interrupts();
     sleeping = asleep;

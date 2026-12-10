@@ -49,6 +49,8 @@ void audio_settings_changed();
 //call after changing a display setting; sends every synced setting to the other console
 void settings_changed();
 void reset_audio_settings();
+//ms until the title song ends and loops, -1 if it isn't what's playing
+int sound_title_ms_left();
 //silent while asleep, out of the shared music like with it turned off
 void sound_sleep(bool asleep);
 
