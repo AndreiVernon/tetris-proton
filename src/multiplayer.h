@@ -29,6 +29,7 @@ typedef enum {
     MP_SCORES_ENTRY,    //mp_scores_entry_t, one score of a table send
     MP_ADMIN_LOCK,      //repeated while in the admin panel
     MP_POWER,           //u8 mp_power_t
+    MP_SLEEP_READY,     //u8, repeated: idle on the title screen long enough to sleep, or asleep
     MP_NUM_TYPES
 } mp_type_t;
 

@@ -30,19 +30,20 @@ static const struct {
 } types[MP_NUM_TYPES] = {
     [MP_PING]           = {1, true},
     [MP_PONG]           = {1, true},
-    [MP_LINES]          = {1},
-    [MP_GAME_OVER]      = {1},
-    [MP_PAUSE]          = {1},
-    [MP_GAME_OPTS]      = {sizeof(mp_game_opts_t)},
+    [MP_LINES]          = {1, false},
+    [MP_GAME_OVER]      = {1, false},
+    [MP_PAUSE]          = {1, false},
+    [MP_GAME_OPTS]      = {sizeof(mp_game_opts_t), false},
     [MP_MUSIC_SYNC]     = {sizeof(mp_music_sync_t), true},
     [MP_MUSIC_WANT]     = {1, true},
     [MP_MUSIC_PAUSE]    = {1, true},
     [MP_MUSIC_OFF]      = {0, true},
-    [MP_SETTINGS]       = {sizeof(mp_settings_t)},
-    [MP_SCORES_SUMMARY] = {sizeof(mp_scores_summary_t)},
-    [MP_SCORES_ENTRY]   = {sizeof(mp_scores_entry_t)},
-    [MP_ADMIN_LOCK]     = {0},
-    [MP_POWER]          = {1},
+    [MP_SETTINGS]       = {sizeof(mp_settings_t), false},
+    [MP_SCORES_SUMMARY] = {sizeof(mp_scores_summary_t), false},
+    [MP_SCORES_ENTRY]   = {sizeof(mp_scores_entry_t), false},
+    [MP_ADMIN_LOCK]     = {0, false},
+    [MP_POWER]          = {1, false},
+    [MP_SLEEP_READY]    = {1, false},
 };
 _Static_assert(sizeof(mp_scores_entry_t) <= MP_MAX_PAYLOAD, "payload too long");
 
@@ -258,6 +259,10 @@ static void handle(mp_type_t type, const uint8_t *p) {
 
         case MP_POWER:
             if (p[0] <= mp_power_wake) power_peer(p[0]);
+            break;
+
+        case MP_SLEEP_READY:
+            power_peer_sleep_ready(p[0]);
             break;
 
         default:

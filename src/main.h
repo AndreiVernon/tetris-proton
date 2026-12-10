@@ -2,6 +2,7 @@
 #define __MAIN_H__
 
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef enum {
     title_screen,
@@ -15,6 +16,7 @@ extern screen_t cur_screen;
 
 //from the UART interrupt: the other console's power menu choice (mp_power_t)
 void power_peer(uint8_t ctrl);
+void power_peer_sleep_ready(bool ready);
 
 //display options, synced with the other console's alongside the audio settings:
 //brightness level, refresh rate index (0 = fastest) and bit depth, one nibble each

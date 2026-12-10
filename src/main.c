@@ -18,17 +18,44 @@ bool initial_boot = true;
 
 static void move_selection(int *cur_sel, int num_opts);
 
-//on the title screen with no input this long, then at the end of the title song's current play,
-//the fade out finishing as it ends; an idle mode would go before it
+//on the title screen with no input this long, on both consoles (or one alone), then at the end of the
+//title song's current play, the fade out finishing as it ends; an idle mode would go before it
 #define AUTO_SLEEP_MS (60 * 1000)
 #define SLEEP_FADE_MS 250
+#define SLEEP_READY_MS 250
+#define PEER_GONE_MS 1000
 
 static volatile int power_request = -1;  //from the other console, -1 for none
 static volatile bool wake_request;
 
+//sent to the other console every SLEEP_READY_MS
+static volatile bool sleep_ready;
+static volatile bool peer_sleep_ready;
+static volatile bool peer_heard;
+static volatile uint32_t peer_heard_ms;
+static repeating_timer_t sleep_ready_timer;
+
 void power_peer(uint8_t ctrl) {
     if (ctrl == mp_power_wake) wake_request = true;
     else if (cur_screen == title_screen) power_request = ctrl;
+}
+
+void power_peer_sleep_ready(bool ready) {
+    peer_sleep_ready = ready;
+    peer_heard_ms = to_ms_since_boot(get_absolute_time());
+    peer_heard = true;
+}
+
+//from a timer, so it keeps going while the main loop is busy
+static bool send_sleep_ready(repeating_timer_t *timer) {
+    mp_send_u8(MP_SLEEP_READY, sleep_ready);
+    return true;
+}
+
+//alone, or the other console is idle on its title screen too, or asleep
+static bool peer_lets_sleep() {
+    const bool present = peer_heard && to_ms_since_boot(get_absolute_time()) - peer_heard_ms < PEER_GONE_MS;
+    return !present || peer_sleep_ready;
 }
 
 static bool any_button() {
@@ -47,6 +74,7 @@ static void restart() {
 static void sleep_loop(int fade_ms) {
     fade(fade_ms, 0);
     sound_sleep(true);
+    sleep_ready = true;
     wake_request = false;
     bool released = false;  //the press that chose sleep can still be held
 
@@ -66,6 +94,7 @@ static void sleep_loop(int fade_ms) {
     }
 
     power_request = -1;
+    sleep_ready = false;
     sound_sleep(false);
 }
 
@@ -122,16 +151,18 @@ void main_menu_loop() {
 
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
         if (any_button()) last_input_ms = now_ms;
+        sleep_ready = now_ms - last_input_ms >= AUTO_SLEEP_MS;
 
         bool away = false, slept = false;
         if (raw_inputs.select && raw_inputs.start && raw_inputs.a && (cur_inputs.a || cur_inputs.start || cur_inputs.select)) {
             play_audio(SELECT_OPTION_SFX, true);
             slept = power_menu_loop();
             away = true;
-        } else if (now_ms - last_input_ms >= AUTO_SLEEP_MS) {
+        } else if (sleep_ready && peer_lets_sleep()) {
             //without the title song (music off, or the other console's game music), right away
             const int song_left = sound_title_ms_left();
             if (song_left < 0 || song_left <= SLEEP_FADE_MS) {
+                mp_send_u8(MP_POWER, mp_power_sleep);  //it may not have seen this one get ready yet
                 sleep_loop(song_left < 0 ? SLEEP_FADE_MS : song_left);
                 slept = away = true;
             }
@@ -170,6 +201,7 @@ void main_menu_loop() {
         render_main_menu(cur_sel, false);
         wait_and_push_frame();
     }
+    sleep_ready = false;
 
     if (cur_sel == 0) {
         multiplayer = false;
@@ -1061,6 +1093,7 @@ int main() {
     init_inputs();
     mp_uart_init();  //before the audio: its interrupt sends the music sync
     init_audio();
+    add_repeating_timer_ms(-SLEEP_READY_MS, send_sleep_ready, NULL, &sleep_ready_timer);
 
     init_game_blank();
 
