@@ -3,8 +3,8 @@
 
 //also included by audio_data.S: keep anything but #defines inside the __ASSEMBLER__ guard
 
-//1 = leave out themes B/C, title and ending (~6.4 MB) for faster uploads
-#define FAST_MODE 0
+//1 = leave out themes B and C and the ending for faster uploads; they play silence
+#define FAST_MODE 1
 
 #define SILENCE_LENGTH 512
 

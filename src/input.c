@@ -11,7 +11,7 @@
 
 //after a button changes, further changes to it are ignored this long so contact bounce can't
 //register as extra presses. The first change still counts right away, so this adds no lag.
-#define DEBOUNCE_US 8000ULL
+#define DEBOUNCE_US 10000ULL
 
 //das timings in microseconds
 #define DAS_US 166667ULL  //10 frames at 60 fps
@@ -19,6 +19,9 @@
 
 #define MENU_DELAY_US 300000ULL
 #define MENU_REPEAT_US 70000ULL
+//long lists: held this long, the repeat speeds up
+#define SCROLL_FAST_AFTER_US 3000000ULL
+#define SCROLL_FAST_US 20000ULL
 
 RawInputState raw_inputs = {0};
 InputState cur_inputs = {0};
@@ -31,6 +34,7 @@ static uint64_t changed_at[8];
 
 static uint64_t left_next_move, right_next_move;  //0 while released
 static uint64_t up_next_repeat, down_next_repeat;
+static uint64_t up_next_scroll, down_next_scroll, up_held_since, down_held_since;
 static bool last_pressed_dir; //0 = left, 1 = right
 static uint8_t up_buf, down_buf, left_edge_buf, right_edge_buf, a_buf, b_buf, start_buf, select_buf;
 
@@ -42,6 +46,7 @@ void init_inputs() {
     memset(changed_at, 0, sizeof(changed_at));
     left_next_move = right_next_move = 0ULL;
     up_next_repeat = down_next_repeat = 0ULL;
+    up_next_scroll = down_next_scroll = up_held_since = down_held_since = 0ULL;
     last_pressed_dir = false;
     up_buf = down_buf = left_edge_buf = right_edge_buf = a_buf = b_buf = start_buf = select_buf = 0;
 
@@ -114,6 +119,12 @@ static bool repeat_fires(bool pressed, uint64_t *next, uint64_t delay, uint64_t 
     return true;
 }
 
+static bool scroll_fires(bool pressed, uint64_t *next, uint64_t *held_since, uint64_t now) {
+    if (pressed && *next == 0ULL) *held_since = now;
+    const uint64_t rate = pressed && now - *held_since >= SCROLL_FAST_AFTER_US ? SCROLL_FAST_US : MENU_REPEAT_US;
+    return repeat_fires(pressed, next, MENU_DELAY_US, rate, now);
+}
+
 //dir: 0 = left, 1 = right
 static bool das_should_move(bool pressed, uint64_t *next_move, bool dir, uint64_t now) {
     if (pressed && *next_move == 0ULL) last_pressed_dir = dir;
@@ -180,6 +191,8 @@ void get_inputs(void) {
     cur_inputs.select = cur_inputs.pause;
     cur_inputs.up_repeat = repeat_fires(raw_inputs.up, &up_next_repeat, MENU_DELAY_US, MENU_REPEAT_US, now);
     cur_inputs.down_repeat = repeat_fires(raw_inputs.down, &down_next_repeat, MENU_DELAY_US, MENU_REPEAT_US, now);
+    cur_inputs.up_scroll = scroll_fires(raw_inputs.up, &up_next_scroll, &up_held_since, now);
+    cur_inputs.down_scroll = scroll_fires(raw_inputs.down, &down_next_scroll, &down_held_since, now);
 
     if (hard_drop_dir) {
         //swap hard and soft

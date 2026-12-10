@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include "pico/multicore.h"
 #include "main.h"
@@ -111,27 +112,39 @@ void main_menu_loop() {
     if (cur_screen != options_screen && cur_screen != high_scores_screen) play_audio(SILENCE_SONG, false);
 }
 
+static void admin_loop();
+
+//the table can change while it's shown (scores from the other console): no blank space below the last
+static int clamp_scores_top(int top) {
+    if (top > num_high_scores) top = num_high_scores;
+    while (top > 0 && high_scores_fit(top - 1) == num_high_scores - top + 1) top--;
+    return top;
+}
+
 void high_scores_loop() {
     int top = 0;
 
-    render_high_scores(top);
+    render_high_scores(top, -1);
     fade(250, 1);
 
     play_audio(TITLE_SONG, false);
 
     while (1) {
         get_inputs();
+        top = clamp_scores_top(top);
 
-        //the table can change while it's shown (scores from the other console)
-        const int max_top = num_high_scores > HIGH_SCORES_SHOWN ? num_high_scores - HIGH_SCORES_SHOWN : 0;
-        if (top > max_top) top = max_top;
+        if (raw_inputs.select && raw_inputs.start && raw_inputs.a && (cur_inputs.a || cur_inputs.start || cur_inputs.select)) {
+            admin_loop();
+            top = 0;
+            continue;  //its last input (b) would count here too
+        }
 
-        if (cur_inputs.up_repeat && top > 0) {
+        if (cur_inputs.up_scroll && top > 0) {
             top--;
             play_audio(SWITCH_OPTION_SFX, true);
         }
 
-        if (cur_inputs.down_repeat && top < max_top) {
+        if (cur_inputs.down_scroll && top + high_scores_fit(top) < num_high_scores) {
             top++;
             play_audio(SWITCH_OPTION_SFX, true);
         }
@@ -141,7 +154,7 @@ void high_scores_loop() {
             break;
         }
 
-        render_high_scores(top);
+        render_high_scores(top, -1);
         wait_and_push_frame();
     }
 
@@ -523,6 +536,198 @@ void options_loop() {
 
     cur_screen = title_screen;
 }
+#define PASSWORD "ACV3"
+#define PASSWORD_LEN 4
+
+//true if the password was right
+static bool password_loop() {
+    char code[PASSWORD_LEN];
+    memset(code, ' ', PASSWORD_LEN);
+    int cursor = 0;
+
+    while (1) {
+        get_inputs();
+        if (scores_admin_contested()) return false;
+
+        if (cur_inputs.up_repeat || cur_inputs.down_repeat) {
+            code[cursor] = name_char_step(code[cursor], cur_inputs.up_repeat ? 1 : -1);
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (cur_inputs.a || cur_inputs.start) {
+            if (cursor < PASSWORD_LEN - 1) {
+                cursor++;
+                play_audio(MOVE_SFX, true);
+            } else {
+                const bool right = !memcmp(code, PASSWORD, PASSWORD_LEN);
+                play_audio(right ? SELECT_OPTION_SFX : PIECE_LOCK_SFX, true);
+                return right;
+            }
+        } else if (cur_inputs.b) {
+            play_audio(MOVE_SFX, true);
+            if (cursor == 0) return false;
+            cursor--;
+        }
+
+        render_code_entry("password", code, PASSWORD_LEN, cursor);
+        wait_and_push_frame();
+    }
+}
+
+static bool admin_confirm(const char *line1, const char *line2, bool line1_red) {
+    int cur_sel = 1;
+
+    while (1) {
+        get_inputs();
+        if (scores_admin_contested()) return false;
+        move_selection(&cur_sel, 2);
+
+        if (cur_inputs.b) {
+            play_audio(SELECT_OPTION_SFX, true);
+            return false;
+        }
+
+        if (cur_inputs.a || cur_inputs.start) {
+            play_audio(SELECT_OPTION_SFX, true);
+            if (cur_sel == 1) return false;
+            //the flash rewrite stalls the display: leave it dark rather than frozen mid-scan
+            display_clear();
+            wait_and_push_frame();
+            return true;
+        }
+
+        render_admin_confirm(line1, line2, line1_red, cur_sel);
+        wait_and_push_frame();
+    }
+}
+
+static void remove_score_loop() {
+    int sel = 0, top = 0;
+
+    while (1) {
+        get_inputs();
+        if (scores_admin_contested()) return;
+        if (sel >= num_high_scores) sel = num_high_scores ? num_high_scores - 1 : 0;
+
+        if (cur_inputs.up_scroll && sel > 0) {
+            sel--;
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (cur_inputs.down_scroll && sel < num_high_scores - 1) {
+            sel++;
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (cur_inputs.b) {
+            play_audio(SELECT_OPTION_SFX, true);
+            return;
+        }
+
+        if ((cur_inputs.a || cur_inputs.start) && num_high_scores) {
+            play_audio(SELECT_OPTION_SFX, true);
+            char name[NAME_LEN + 1], question[NAME_LEN + 2];
+            name_text(high_scores[sel].name, name);
+            snprintf(question, sizeof(question), "%s?", name);
+            if (admin_confirm("remove", question, false)) scores_remove(sel);
+            continue;
+        }
+
+        top = clamp_scores_top(top);
+        if (sel < top) top = sel;
+        while (sel >= top + high_scores_fit(top)) top++;
+
+        render_high_scores(top, num_high_scores ? sel : -1);
+        wait_and_push_frame();
+    }
+}
+
+static bool name_entry_loop(uint32_t new_score, int *saved_place);
+
+#define SCORE_DIGITS 7
+
+//the score's digits, then its name
+static void add_score_loop() {
+    char digits[SCORE_DIGITS];
+    memset(digits, '0', SCORE_DIGITS);
+    int cursor = 0;
+
+    while (1) {
+        get_inputs();
+        if (scores_admin_contested()) return;
+
+        if (cur_inputs.up_repeat || cur_inputs.down_repeat) {
+            const int d = digits[cursor] - '0' + (cur_inputs.up_repeat ? 1 : -1);
+            digits[cursor] = '0' + (d + 10) % 10;
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (cur_inputs.a || cur_inputs.start) {
+            if (cursor < SCORE_DIGITS - 1) {
+                cursor++;
+                play_audio(MOVE_SFX, true);
+            } else {
+                uint32_t value = 0;
+                for (int i = 0; i < SCORE_DIGITS; i++) value = value * 10 + (digits[i] - '0');
+                play_audio(SELECT_OPTION_SFX, true);
+                int place;
+                if (name_entry_loop(value, &place)) return;
+            }
+        } else if (cur_inputs.b) {
+            play_audio(MOVE_SFX, true);
+            if (cursor == 0) return;
+            cursor--;
+        }
+
+        render_code_entry("add score", digits, SCORE_DIGITS, cursor);
+        wait_and_push_frame();
+    }
+}
+
+static void admin_menu_loop() {
+    if (!password_loop()) return;
+
+    int cur_sel = 0;  //0 - reset scores, 1 - remove score, 2 - add score, 3 - back
+
+    while (1) {
+        get_inputs();
+        if (scores_admin_contested()) return;
+        move_selection(&cur_sel, 4);
+
+        if (cur_inputs.b || (cur_sel == 3 && (cur_inputs.a || cur_inputs.start))) {
+            play_audio(SELECT_OPTION_SFX, true);
+            return;
+        }
+
+        if (cur_inputs.a || cur_inputs.start) {
+            play_audio(SELECT_OPTION_SFX, true);
+            if (cur_sel == 0) {
+                if (admin_confirm("reset", "all scores?", true)) scores_reset();
+            } else if (cur_sel == 1) {
+                remove_score_loop();
+            } else {
+                add_score_loop();
+            }
+        }
+
+        render_admin_menu(cur_sel);
+        wait_and_push_frame();
+    }
+}
+
+//select + start + a on the high scores screen
+static void admin_loop() {
+    if (!scores_admin_begin()) {
+        play_audio(PIECE_LOCK_SFX, true);
+        return;
+    }
+
+    play_audio(SELECT_OPTION_SFX, true);
+    admin_menu_loop();
+    if (scores_admin_contested()) play_audio(PIECE_LOCK_SFX, true);
+    scores_admin_end();
+}
+
 static bool name_is_blank(const char name[NAME_LEN]) {
     for (int i = 0; i < NAME_LEN; i++) {
         if (name[i] != ' ') return false;
@@ -654,8 +859,10 @@ void game_over_loop() {
 
         if (cur_inputs.a || cur_inputs.start) {
             if (num_opts == 3 && cur_sel == 1) {
+                if (saved) continue;
                 play_audio(SELECT_OPTION_SFX, true);
                 saved = name_entry_loop(score, &saved_place);
+                if (saved) cur_sel = 0;  //off the save row, which can't be picked again
                 gameover_start_time = to_ms_since_boot(get_absolute_time());
             } else if (!unsaved_record) {
                 break;

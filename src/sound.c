@@ -47,10 +47,17 @@ typedef struct {
 static const audio_track songs[] = {
     TRACK(SILENCE),
     TRACK(THEMEA),
-    #if !FAST_MODE
+    #if FAST_MODE
+    TRACK(SILENCE),
+    TRACK(SILENCE),
+    #else
     TRACK(THEMEB),
     TRACK(THEMEC),
+    #endif
     TRACK(TITLE),
+    #if FAST_MODE
+    TRACK(SILENCE),
+    #else
     TRACK(ENDING),
     #endif
 };
@@ -407,7 +414,6 @@ static void set_want(int id) {
         id = WANT_PREVIEW;  //resolved when choosing, so it follows the shared song_choice
     } else {
         if (id == CHOSEN_SONG) id = song_choice;
-        //FAST_MODE leaves out every song after THEMEA
         if (id < 0 || id >= (int)NUM_SONGS) id = SILENCE_SONG;
     }
     my_want = id | (cur_screen == game_screen ? WANT_GAME : 0);

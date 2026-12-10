@@ -28,6 +28,7 @@ typedef enum {
 	mp_ctrl_music_paused  = 2,
 	mp_ctrl_scores_summary= 3, //table checksum
 	mp_ctrl_scores_run    = 4, //up to 10 scores
+	mp_ctrl_admin_lock    = 5, //repeated while in the admin panel
 } mp_ctrl_t;
 
 #define MP_BAUD 460800

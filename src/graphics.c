@@ -461,10 +461,48 @@ static void draw_hline(int y, int x0, int x1, uint8_t shape_id) {
     for (int x = x0; x <= x1; x++) set_pixel_color(framebuffer[y][x], shape_id, false);
 }
 
-//two lines per score: the name, then its place and the score
-void render_high_scores(int top) {
-    char text[16];
+#define SCORES_TOP_Y 53     //first line of the first score shown
+#define SCORES_BOTTOM_Y 5   //lowest line
+#define SCORES_LINE 6
+#define SCORES_GAP (SPACE_WIDTH + 2 * LETTER_SPACING)
+#define SCORES_LEFT 2
+#define SCORES_RIGHT 62
 
+typedef struct {
+    char rank[12], name[NAME_LEN + 1], score[12];
+} score_texts_t;
+
+static void score_texts(int i, score_texts_t *t) {
+    snprintf(t->rank, sizeof(t->rank), "%d", i + 1);
+    name_text(high_scores[i].name, t->name);
+    snprintf(t->score, sizeof(t->score), "%06lu", high_scores[i].score);
+}
+
+static bool score_one_line(const score_texts_t *t) {
+    const int w = get_text_width(t->rank) + get_text_width(t->name) + get_text_width(t->score) + 2 * SCORES_GAP;
+    return w <= SCORES_RIGHT - SCORES_LEFT;
+}
+
+static int score_lines(int i) {
+    score_texts_t t;
+    score_texts(i, &t);
+    return score_one_line(&t) ? 1 : 2;
+}
+
+int high_scores_fit(int top) {
+    int y = SCORES_TOP_Y, n = 0;
+    for (int i = top; i < num_high_scores; i++) {
+        const int lines = score_lines(i);
+        if (y - (lines - 1) * SCORES_LINE < SCORES_BOTTOM_Y) break;
+        y -= lines * SCORES_LINE + 2;
+        n++;
+    }
+    return n;
+}
+
+//place and name on the left, score on the right: on the same line if it fits, otherwise below
+//The selected score is all red.
+void render_high_scores(int top, int selected) {
     display_clear();
 
     if (!num_high_scores) {
@@ -472,29 +510,51 @@ void render_high_scores(int top) {
         return;
     }
 
-    for (int i = 0; i < HIGH_SCORES_SHOWN && top + i < num_high_scores; i++) {
-        const score_entry_t *e = &high_scores[top + i];
-        const int name_y = 53 - 14 * i;
-        const int score_y = name_y - 6;
+    const int shown = high_scores_fit(top);
+    int y = SCORES_TOP_Y;
+    for (int i = top; i < top + shown; i++) {
+        score_texts_t t;
+        score_texts(i, &t);
+        const bool sel = i == selected;
+        const uint8_t rank_color = sel ? Z_PIECE : I_PIECE;
+        const uint8_t name_color = sel ? Z_PIECE : SELECTED_TEXT;
+        const uint8_t score_color = sel ? Z_PIECE : UNSELECTED_TEXT;
 
-        memcpy(text, e->name, NAME_LEN);
-        text[NAME_LEN] = '\0';
-        draw_text(text, 2, name_y, -1, false, false, SELECTED_TEXT);
+        draw_text(t.rank, SCORES_LEFT, y, -1, false, false, rank_color);
+        draw_text(t.name, SCORES_LEFT + get_text_width(t.rank) + SCORES_GAP, y, -1, false, false, name_color);
+        if (!score_one_line(&t)) y -= SCORES_LINE;
+        draw_text(t.score, SCORES_RIGHT, y, 1, false, false, score_color);
 
-        snprintf(text, sizeof(text), "%d", top + i + 1);
-        draw_text(text, 2, score_y, -1, false, false, I_PIECE);
-        snprintf(text, sizeof(text), "%06lu", e->score);
-        draw_text(text, 62, score_y, 1, false, false, UNSELECTED_TEXT);
-
-        if (i < HIGH_SCORES_SHOWN - 1 && top + i + 1 < num_high_scores) draw_hline(score_y - 2, 0, FRAME_WIDTH - 1, GHOST);
+        if (i < top + shown - 1) draw_hline(y - 2, 0, FRAME_WIDTH - 1, GHOST);
+        y -= SCORES_LINE + 2;
     }
 
     if (top > 0) draw_text("^", 32, 59, 0, false, false, UNSELECTED_TEXT);
-    if (top + HIGH_SCORES_SHOWN < num_high_scores) draw_text("_", 32, 1, 0, false, false, UNSELECTED_TEXT);
+    if (top + shown < num_high_scores) draw_text("_", 32, 1, 0, false, false, UNSELECTED_TEXT);
 }
 
-#define NAME_X 10     //left edge of the first letter slot
-#define NAME_STEP 8   //5 px slots, 3 px apart
+#define SLOT_STEP 8   //5 px slots, 3 px apart
+
+//letter slots centered on the screen, with arrows on the one being edited (-1 for none)
+static void draw_letter_slots(const char *chars, int count, int cursor) {
+    const int x0 = 32 - (count * SLOT_STEP - 3) / 2;
+    char text[2] = {0};
+
+    for (int i = 0; i < count; i++) {
+        const int x = x0 + i * SLOT_STEP;
+        const bool editing = i == cursor;
+        const uint8_t color = editing ? SELECTED_TEXT : UNSELECTED_TEXT;
+
+        text[0] = chars[i];
+        draw_text(text, x + 2, 34, 0, false, false, color);
+        draw_hline(32, x, x + 4, editing ? SELECTED_TEXT : GHOST);
+
+        if (editing) {
+            draw_text("^", x + 2, 40, 0, false, false, color);
+            draw_text("_", x + 2, 28, 0, false, false, color);
+        }
+    }
+}
 
 void render_name_entry(const char name[NAME_LEN], int cursor, int popup_sel, bool rude, uint32_t new_score) {
     char text[16];
@@ -505,21 +565,7 @@ void render_name_entry(const char name[NAME_LEN], int cursor, int popup_sel, boo
     snprintf(text, sizeof(text), "%06lu", new_score);
     draw_text(text, 32, 46, 0, false, false, UNSELECTED_TEXT);
 
-    for (int i = 0; i < NAME_LEN; i++) {
-        const int x = NAME_X + i * NAME_STEP;
-        const bool editing = i == cursor && popup_sel < 0;
-        const uint8_t color = editing ? SELECTED_TEXT : UNSELECTED_TEXT;
-
-        text[0] = name[i];
-        text[1] = '\0';
-        draw_text(text, x + 2, 34, 0, false, false, color);
-        draw_hline(32, x, x + 4, editing ? SELECTED_TEXT : GHOST);
-
-        if (editing) {
-            draw_text("^", x + 2, 40, 0, false, false, color);
-            draw_text("_", x + 2, 28, 0, false, false, color);
-        }
-    }
+    draw_letter_slots(name, NAME_LEN, popup_sel < 0 ? cursor : -1);
 
     if (popup_sel >= 0) {
         draw_text("save", 32, 14, 0, false, popup_sel == 0, popup_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
@@ -540,6 +586,30 @@ void render_record_confirm(int cur_sel, bool quitting) {
 
     draw_text("yes", 32, 10, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("no", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+}
+
+void render_code_entry(const char *title, const char *code, int len, int cursor) {
+    display_clear();
+    draw_text(title, 32, 52, 0, true, false, O_PIECE);
+    draw_letter_slots(code, len, cursor);
+}
+
+void render_admin_menu(int cur_sel) {
+    static const char *const items[] = {"reset scores", "remove score", "add score", "back"};
+
+    display_clear();
+    draw_text("admin", 32, 52, 0, true, false, O_PIECE);
+    for (int i = 0; i < 4; i++) {
+        draw_text(items[i], 32, 31 - 8 * i, 0, false, cur_sel == i, cur_sel == i ? SELECTED_TEXT : UNSELECTED_TEXT);
+    }
+}
+
+void render_admin_confirm(const char *line1, const char *line2, bool line1_red, int cur_sel) {
+    display_clear();
+    draw_text(line1, 32, 45, 0, false, false, line1_red ? Z_PIECE : UNSELECTED_TEXT);
+    draw_text(line2, 32, 38, 0, false, false, Z_PIECE);
+    draw_text("yes", 32, 10, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("cancel", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 static void draw_option(const char *label, const char *value, int y, bool selected) {

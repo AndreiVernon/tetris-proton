@@ -15,6 +15,7 @@ typedef struct {
 
     bool up, down, left_edge, right_edge, a, b, select, start; //for menus
     bool up_repeat, down_repeat;  //on the press, then repeating while held
+    bool up_scroll, down_scroll;  //the same, but faster once held for 3 s
 } InputState;
 
 #define HARD_DROP_DIR_DEF 1  //0 = down, 1 = up

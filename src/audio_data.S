@@ -1,7 +1,7 @@
 #include "audio_data.h"
 
 // .incbin paths are relative to the project root, where PlatformIO runs the assembler.
-// The build does not track the .bin files: after regenerating audio, clean before building.
+// scripts/audio_deps.py makes the build track the .bin files.
 .macro audio_track name, file
     .section .rodata.audio.\name, "a"
     .global \name\()_DATA, \name\()_DATA_END
@@ -24,7 +24,9 @@ audio_track THEMEA, themeA
 #if !FAST_MODE
 audio_track THEMEB, themeB
 audio_track THEMEC, themeC
+#endif
 audio_track TITLE, title
+#if !FAST_MODE
 audio_track ENDING, ending
 #endif
 
