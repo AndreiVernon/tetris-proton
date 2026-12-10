@@ -27,7 +27,7 @@ static volatile int power_request = -1;  //from the other console, -1 for none
 static volatile bool wake_request;
 
 void power_peer(uint8_t ctrl) {
-    if (ctrl == mp_ctrl_power_wake) wake_request = true;
+    if (ctrl == mp_power_wake) wake_request = true;
     else if (cur_screen == title_screen) power_request = ctrl;
 }
 
@@ -52,11 +52,11 @@ static void sleep_loop(int fade_ms) {
 
     while (1) {
         get_inputs();
-        if (power_request == mp_ctrl_power_restart) restart();
+        if (power_request == mp_power_restart) restart();
         if (!any_button()) {
             released = true;
         } else if (released) {
-            mp_send_msg_packed(mp_msg_ctrl, mp_ctrl_power_wake);
+            mp_send_u8(MP_POWER, mp_power_wake);
             break;
         }
         if (wake_request) break;
@@ -85,7 +85,7 @@ static bool power_menu_loop() {
 
         if (cur_inputs.a) {
             play_audio(SELECT_OPTION_SFX, true);
-            mp_send_msg_packed(mp_msg_ctrl, cur_sel == 0 ? mp_ctrl_power_sleep : mp_ctrl_power_restart);
+            mp_send_u8(MP_POWER, cur_sel == 0 ? mp_power_sleep : mp_power_restart);
             if (cur_sel == 1) restart();
             sleep_loop(SLEEP_FADE_MS);
             return true;
@@ -137,8 +137,8 @@ void main_menu_loop() {
             }
         }
 
-        if (power_request == mp_ctrl_power_restart) restart();
-        if (power_request == mp_ctrl_power_sleep) {
+        if (power_request == mp_power_restart) restart();
+        if (power_request == mp_power_sleep) {
             sleep_loop(SLEEP_FADE_MS);
             slept = away = true;
         }
@@ -190,12 +190,12 @@ void main_menu_loop() {
 
         mp_sync_ready = false;
         mp_sync_awaiting = true;
-        mp_send_msg_packed(mp_msg_ping, 2);
+        mp_send_u8(MP_PING, mp_ping_sync);
         sleep_ms(1);
 
         //sync with other console
         while (!mp_sync_ready) {
-            mp_send_msg_packed(mp_msg_ping, 2);
+            mp_send_u8(MP_PING, mp_ping_sync);
 
             get_inputs();
 
@@ -1017,12 +1017,12 @@ void game_over_loop() {
 
         mp_sync_ready = false;
         mp_sync_awaiting = true;
-        mp_send_msg_packed(mp_msg_ping, 2);
+        mp_send_u8(MP_PING, mp_ping_sync);
         sleep_ms(1);
 
         //sync with other console
         while (!mp_sync_ready) {
-            mp_send_msg_packed(mp_msg_ping, 2);
+            mp_send_u8(MP_PING, mp_ping_sync);
 
             get_inputs();
 

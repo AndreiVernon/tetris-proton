@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "multiplayer.h"
 
 #define SILENCE_SONG 0
 #define THEMEA_SONG 1
@@ -55,12 +56,10 @@ int sound_title_ms_left();
 void sound_sleep(bool asleep);
 
 //called from the UART interrupt
+void sound_peer_sync(const mp_music_sync_t *sync);
 void sound_peer_want(uint8_t want);
-void sound_peer_pos_nibble(uint8_t nibble);
-void sound_peer_now(uint8_t now);
 void sound_peer_off();
 void sound_peer_pause(uint8_t paused);
-void sound_peer_settings(uint8_t nibble);
-void sound_peer_settings_end(uint8_t flags);
+void sound_peer_settings(const mp_settings_t *settings);
 
 #endif

@@ -189,7 +189,6 @@ void reset_game() {
     //here, well before the other console sends its options (after the fade in game_loop)
     mp_level_timer_effective = mp_level_timer;
     start_level_effective = start_level;
-    mp_reset_opts();
 
     total_lines_sent = 0;
     total_lines_rcvd = 0;
@@ -630,10 +629,9 @@ void send_garbage(int amount) {
 
     total_lines_sent += outgoing;
 
-    //a message carries at most 15 lines
     while (outgoing > 0) {
-        int chunk = outgoing < 15 ? outgoing : 15;
-        mp_send_msg_packed(mp_msg_send_lines, chunk);
+        int chunk = outgoing < 255 ? outgoing : 255;
+        mp_send_u8(MP_LINES, chunk);
         outgoing -= chunk;
     }
 }
@@ -1119,7 +1117,7 @@ void pause_game() {
         cur_inputs.pause = false;
 
         if (multiplayer) {
-            if (mp_pause_received == 0) mp_send_msg_packed(mp_msg_pause, 0);
+            if (mp_pause_received == 0) mp_send_u8(MP_PAUSE, true);
             mp_pause_received = 0;
         }
 
@@ -1168,7 +1166,7 @@ void pause_game() {
 
             if (cur_sel == 1) {
                 play_audio(SELECT_OPTION_SFX, true);
-                if (multiplayer) mp_send_msg_packed(mp_msg_game_over, 2);
+                if (multiplayer) mp_send_u8(MP_GAME_OVER, mp_over_quit);
                 game_over = 2;
                 game_paused = false;
             }
@@ -1186,7 +1184,7 @@ void pause_game() {
 
         if (raw_inputs.up && raw_inputs.b) {
             play_audio(SELECT_OPTION_SFX, true);
-            if (multiplayer) mp_send_msg_packed(mp_msg_game_over, 2);
+            if (multiplayer) mp_send_u8(MP_GAME_OVER, mp_over_quit);
             game_over = 2;
         }
 
@@ -1205,10 +1203,8 @@ void game_loop() {
     sleep_ms(100);
 
     if (multiplayer) {
-        //send options sync
-        mp_send_msg_packed(mp_msg_level_opt, start_level);
-        mp_send_msg_packed(mp_msg_grav_opt, ((uint8_t)mp_level_timer) & 0x0F);
-        mp_send_msg_packed(mp_msg_grav_opt_hi, ((uint8_t)mp_level_timer) >> 4);
+        const mp_game_opts_t opts = {.start_level = start_level, .level_timer = mp_level_timer};
+        mp_send(MP_GAME_OPTS, &opts, sizeof(opts));
     }
 
     play_audio(GAME_START_SFX, true);
@@ -1251,7 +1247,7 @@ void game_loop() {
             uint32_t now_ms = to_ms_since_boot(get_absolute_time());
 
             if (now_ms - last_ping_ms >= PING_INTERVAL_MS) {
-                mp_send_msg_packed(mp_msg_ping, 3);
+                mp_send_u8(MP_PING, mp_ping_game);
                 last_ping_ms = now_ms;
             }
 
@@ -1271,7 +1267,7 @@ void game_loop() {
             //if game just unpaused, deinit pause
             if (!game_paused) {
                 if (multiplayer) {
-                    if (mp_pause_received == 0) mp_send_msg_packed(mp_msg_pause, 1);
+                    if (mp_pause_received == 0) mp_send_u8(MP_PAUSE, false);
                     mp_pause_received = 0;
                 }
 
@@ -1291,7 +1287,7 @@ void game_loop() {
     //game over
     //send the result before clearing in_game: pings arriving after that get a quit reply,
     //which must reach the other console after the result
-    if (game_over == 1 && multiplayer) mp_send_msg(mp_msg_game_over);
+    if (game_over == 1 && multiplayer) mp_send_u8(MP_GAME_OVER, mp_over_lost);
 
     in_game = false;
     cancel_generation_timer();

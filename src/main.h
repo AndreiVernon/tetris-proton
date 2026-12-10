@@ -13,7 +13,7 @@ typedef enum {
 
 extern screen_t cur_screen;
 
-//from the UART interrupt: the other console's power menu choice (mp_ctrl_power_*)
+//from the UART interrupt: the other console's power menu choice (mp_power_t)
 void power_peer(uint8_t ctrl);
 
 //display options, synced with the other console's alongside the audio settings:

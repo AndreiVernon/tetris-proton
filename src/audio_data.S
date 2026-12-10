@@ -26,9 +26,7 @@ audio_track THEMEB, themeB
 audio_track THEMEC, themeC
 #endif
 audio_track TITLE, title
-#if !FAST_MODE
 audio_track ENDING, ending
-#endif
 
 audio_track CLEAR, clear
 audio_track CLEAR4, clear4

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "multiplayer.h"
 
 #define MAX_SCORES 100
 #define NAME_LEN 6
@@ -48,8 +49,8 @@ bool scores_admin_contested();
 void scores_admin_end();
 
 //called from the UART interrupt
-void scores_peer_nibble(uint8_t nibble);
-void scores_peer_ctrl(uint8_t ctrl);
+void scores_peer_summary(const mp_scores_summary_t *summary);
+void scores_peer_entry(const mp_scores_entry_t *entry);
 void scores_peer_admin_lock();
 
 #endif

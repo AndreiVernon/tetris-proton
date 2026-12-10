@@ -27,9 +27,6 @@
 #define SUMMARY_MS 1000
 #define RUN_MS 50
 #define RUN_ENTRIES 10
-#define ENTRY_NIBBLES 23  //name 36 bits, score 24, id 32
-#define SUMMARY_NIBBLES 12  //checksum, epoch
-#define RUN_NIBBLES (4 + RUN_ENTRIES * ENTRY_NIBBLES + 4)  //epoch, entries, CRC
 #define RX_QUEUE 20
 #define ADMIN_LOCK_US 200000
 #define ADMIN_LOCK_TIMEOUT_US 500000
@@ -52,8 +49,6 @@ static score_entry_t send_new[4];
 static int num_send_new;
 static uint32_t last_summary_ms, last_run_ms;
 
-static uint8_t rx_nibbles[RUN_NIBBLES];
-static int rx_count;  //past RUN_NIBBLES after an overflow, until the next end
 static volatile bool peer_sum_ready;
 static volatile uint32_t peer_sum;
 static volatile uint16_t peer_epoch;
@@ -364,37 +359,25 @@ void scores_reset() {
     table_replaced();
 }
 
-static int put_nibbles(uint8_t *out, int pos, uint64_t value, int bits) {
-    for (int shift = bits - 4; shift >= 0; shift -= 4) out[pos++] = (value >> shift) & 0xF;
-    return pos;
-}
-
-static uint64_t get_nibbles(const uint8_t *in, int *pos, int bits) {
-    uint64_t value = 0;
-    for (int i = 0; i < bits / 4; i++) value = (value << 4) | in[(*pos)++];
-    return value;
-}
-
-static int encode_entry(const score_entry_t *e, uint8_t *out, int pos) {
+static void encode_entry(const score_entry_t *e, mp_scores_entry_t *out) {
     uint64_t name = 0;
     for (int i = 0; i < NAME_LEN; i++) name = (name << 6) | char_code(e->name[i]);
-    pos = put_nibbles(out, pos, name, 6 * NAME_LEN);
-    pos = put_nibbles(out, pos, e->score, 24);
-    return put_nibbles(out, pos, e->id, 32);
+    out->epoch = epoch;
+    out->name_score = name | (uint64_t)e->score << (6 * NAME_LEN);
+    out->id = e->id;
 }
 
-static bool decode_entry(const uint8_t *in, score_entry_t *e) {
-    int pos = 0;
-    uint64_t name = get_nibbles(in, &pos, 6 * NAME_LEN);
+static bool decode_entry(const mp_scores_entry_t *in, score_entry_t *e) {
+    uint64_t bits = in->name_score;
     for (int i = NAME_LEN - 1; i >= 0; i--) {
-        const int code = name & 0x3F;
+        const int code = bits & 0x3F;
         if (code >= NUM_CHAR_CODES) return false;
         e->name[i] = code_chars[code];
-        name >>= 6;
+        bits >>= 6;
     }
     tidy_name(e->name);
-    e->score = get_nibbles(in, &pos, 24);
-    e->id = get_nibbles(in, &pos, 32);
+    e->score = bits;
+    e->id = in->id;
     e->stored = false;
     return e->score <= SCORE_MAX;
 }
@@ -414,17 +397,12 @@ static uint32_t table_sum() {
     return staging ? sum_of(staged, num_staged) : sum_of(high_scores, num_high_scores);
 }
 
-static void send_nibbles(const uint8_t *nibbles, int count) {
-    for (int i = 0; i < count; i++) mp_send_bulk(mp_msg_scores, nibbles[i]);
-}
-
 static void send_run(const score_entry_t *entries, int count) {
-    uint8_t nibbles[RUN_NIBBLES];
-    int n = put_nibbles(nibbles, 0, epoch, 16);
-    for (int i = 0; i < count; i++) n = encode_entry(&entries[i], nibbles, n);
-    n = put_nibbles(nibbles, n, crc16(nibbles, n), 16);
-    send_nibbles(nibbles, n);
-    mp_send_bulk(mp_msg_ctrl, mp_ctrl_scores_run);
+    for (int i = 0; i < count; i++) {
+        mp_scores_entry_t entry;
+        encode_entry(&entries[i], &entry);
+        mp_send(MP_SCORES_ENTRY, &entry, sizeof(entry));
+    }
 }
 
 void scores_tick() {
@@ -468,7 +446,7 @@ void scores_tick() {
     }
 
     if (admin_active && time_us_32() - last_lock_us >= ADMIN_LOCK_US) {
-        mp_send_bulk(mp_msg_ctrl, mp_ctrl_admin_lock);
+        mp_send(MP_ADMIN_LOCK, NULL, 0);
         last_lock_us = time_us_32();
     }
 
@@ -491,10 +469,8 @@ void scores_tick() {
     }
 
     if (now - last_summary_ms >= SUMMARY_MS) {
-        uint8_t nibbles[SUMMARY_NIBBLES];
-        const int n = put_nibbles(nibbles, 0, table_sum(), 32);
-        send_nibbles(nibbles, put_nibbles(nibbles, n, epoch, 16));
-        mp_send_bulk(mp_msg_ctrl, mp_ctrl_scores_summary);
+        const mp_scores_summary_t summary = {.sum = table_sum(), .epoch = epoch};
+        mp_send(MP_SCORES_SUMMARY, &summary, sizeof(summary));
         last_summary_ms = now;
     }
 }
@@ -508,7 +484,7 @@ bool scores_admin_begin() {
 
     admin_active = true;
     last_lock_us = time_us_32();
-    mp_send_bulk(mp_msg_ctrl, mp_ctrl_admin_lock);
+    mp_send(MP_ADMIN_LOCK, NULL, 0);
     return true;
 }
 
@@ -525,34 +501,16 @@ void scores_peer_admin_lock() {
     peer_lock_heard = true;
 }
 
-void scores_peer_nibble(uint8_t nibble) {
-    if (rx_count < RUN_NIBBLES) rx_nibbles[rx_count] = nibble;
-    if (rx_count <= RUN_NIBBLES) rx_count++;
+void scores_peer_summary(const mp_scores_summary_t *summary) {
+    peer_sum = summary->sum;
+    peer_epoch = summary->epoch;
+    peer_sum_ready = true;
 }
 
-void scores_peer_ctrl(uint8_t ctrl) {
-    const int n = rx_count;
-    rx_count = 0;
-
-    if (ctrl == mp_ctrl_scores_summary) {
-        if (n != SUMMARY_NIBBLES) return;
-        int pos = 0;
-        peer_sum = get_nibbles(rx_nibbles, &pos, 32);
-        peer_epoch = get_nibbles(rx_nibbles, &pos, 16);
-        peer_sum_ready = true;
-    } else if (ctrl == mp_ctrl_scores_run) {
-        if (n > RUN_NIBBLES || n < ENTRY_NIBBLES + 8 || (n - 8) % ENTRY_NIBBLES) return;
-        int pos = n - 4;
-        if (get_nibbles(rx_nibbles, &pos, 16) != crc16(rx_nibbles, n - 4)) return;
-        pos = 0;
-        if (get_nibbles(rx_nibbles, &pos, 16) != epoch) return;  //from before a removal, or after one not seen yet
-
-        const int count = (n - 8) / ENTRY_NIBBLES;
-        if (rx_queued + count > RX_QUEUE) return;  //the next checksum mismatch sends them again
-        for (int i = 0; i < count; i++) {
-            if (decode_entry(&rx_nibbles[4 + i * ENTRY_NIBBLES], &rx_queue[rx_queued])) rx_queued++;
-        }
-    }
+void scores_peer_entry(const mp_scores_entry_t *entry) {
+    if (entry->epoch != epoch) return;  //from before a removal, or after one not seen yet
+    if (rx_queued >= RX_QUEUE) return;  //the next checksum mismatch sends it again
+    if (decode_entry(entry, &rx_queue[rx_queued])) rx_queued++;
 }
 
 //blocked anywhere in a name
