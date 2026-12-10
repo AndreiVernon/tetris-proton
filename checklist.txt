@@ -1,10 +1,11 @@
 new features (stretch):
 -idle display menu
+--put on power menu
 --shows gameplay demo on one screen and info / controls on the other
 --include credits? say it was a 362 project by andrei and amy then put with help from the others
 -tutorial
 X-high scores
--sleep / restart via controller inputs
+X-sleep / restart via controller inputs
 -visual effect for line clear
 -more gamemodes and choose between them when selecting multi / singleplayer
 --multiplayer time attack mode (highest score in given time)

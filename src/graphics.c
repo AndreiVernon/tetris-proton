@@ -604,6 +604,16 @@ void render_admin_menu(int cur_sel) {
     }
 }
 
+void render_power_menu(int cur_sel) {
+    static const char *const items[] = {"sleep", "restart", "cancel"};
+
+    display_clear();
+    draw_text("power", 32, 52, 0, true, false, O_PIECE);
+    for (int i = 0; i < 3; i++) {
+        draw_text(items[i], 32, 31 - 8 * i, 0, false, cur_sel == i, cur_sel == i ? SELECTED_TEXT : UNSELECTED_TEXT);
+    }
+}
+
 void render_admin_confirm(const char *line1, const char *line2, bool line1_red, int cur_sel) {
     display_clear();
     draw_text(line1, 32, 45, 0, false, false, line1_red ? Z_PIECE : UNSELECTED_TEXT);

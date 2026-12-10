@@ -107,6 +107,7 @@ static int32_t shape_err;
 static int cur_song = SILENCE_SONG;
 static bool cur_game;
 static bool music_off;
+static bool sleeping;      //music off too, until woken
 static uint8_t my_want = NO_WANT, peer_want = NO_WANT;  //song | WANT_GAME
 static bool peer_present;
 static bool peer_paused;
@@ -422,7 +423,7 @@ static void set_want(int id) {
 }
 
 static void apply_audio_settings() {
-    const bool off = song_choice == SILENCE_SONG || song_volume == 0;
+    const bool off = sleeping || song_choice == SILENCE_SONG || song_volume == 0;
     if (off != music_off) {
         music_off = off;
         forget_peer();
@@ -572,6 +573,16 @@ void audio_settings_changed() {
     const uint32_t irq = save_and_disable_interrupts();
     apply_audio_settings();
     settings_changed();
+    restore_interrupts(irq);
+}
+
+void sound_sleep(bool asleep) {
+    const uint32_t irq = save_and_disable_interrupts();
+    sleeping = asleep;
+    if (asleep) {
+        for (uint32_t v = 0; v < NUM_SFX; v++) voices[v].pos = voices[v].len;
+    }
+    apply_audio_settings();
     restore_interrupts(irq);
 }
 

@@ -154,6 +154,7 @@ static void mp_on_uart_irq() {
 				if (arg == mp_ctrl_music_paused) sound_peer_pause(true);
 				if (arg == mp_ctrl_scores_summary || arg == mp_ctrl_scores_run) scores_peer_ctrl(arg);
 				if (arg == mp_ctrl_admin_lock) scores_peer_admin_lock();
+				if (arg >= mp_ctrl_power_sleep && arg <= mp_ctrl_power_wake) power_peer(arg);
 				break;
 
 			case mp_msg_scores:

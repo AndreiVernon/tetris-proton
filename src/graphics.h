@@ -25,6 +25,7 @@ void render_high_scores(int top, int selected);
 //titled row of letter slots: password, score digits
 void render_code_entry(const char *title, const char *code, int len, int cursor);
 void render_admin_menu(int cur_sel);
+void render_power_menu(int cur_sel);
 void render_admin_confirm(const char *line1, const char *line2, bool line1_red, int cur_sel);
 void render_pause(int cur_sel);
 void render_disconnected();

@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "pico/multicore.h"
+#include "hardware/watchdog.h"
 #include "main.h"
 #include "display.h"
 #include "input.h"
@@ -15,11 +16,90 @@ screen_t cur_screen;
 
 bool initial_boot = true;
 
+static void move_selection(int *cur_sel, int num_opts);
+
+//on the title screen with no input this long; an idle mode would go before it
+#define AUTO_SLEEP_MS (5 * 60 * 1000)
+
+static volatile int power_request = -1;  //from the other console, -1 for none
+static volatile bool wake_request;
+
+void power_peer(uint8_t ctrl) {
+    if (ctrl == mp_ctrl_power_wake) wake_request = true;
+    else if (cur_screen == title_screen) power_request = ctrl;
+}
+
+static bool any_button() {
+    return raw_inputs.a || raw_inputs.b || raw_inputs.select || raw_inputs.start ||
+           raw_inputs.up || raw_inputs.down || raw_inputs.left || raw_inputs.right;
+}
+
+static void restart() {
+    fade(250, 0);
+    scores_flush();
+    watchdog_reboot(0, 0, 0);
+    while (1) tight_loop_contents();
+}
+
+//black and silent until a button on either console
+static void sleep_loop() {
+    fade(250, 0);
+    sound_sleep(true);
+    wake_request = false;
+    bool released = false;  //the press that chose sleep can still be held
+
+    while (1) {
+        get_inputs();
+        if (power_request == mp_ctrl_power_restart) restart();
+        if (!any_button()) {
+            released = true;
+        } else if (released) {
+            mp_send_msg_packed(mp_msg_ctrl, mp_ctrl_power_wake);
+            break;
+        }
+        if (wake_request) break;
+
+        display_clear();
+        wait_and_push_frame();
+    }
+
+    power_request = -1;
+    sound_sleep(false);
+}
+
+//0 - sleep, 1 - restart, 2 - cancel; true if it slept
+static bool power_menu_loop() {
+    int cur_sel = 0;
+
+    while (1) {
+        get_inputs();
+        if (power_request >= 0) return false;  //the other console chose first: the title loop follows it
+        move_selection(&cur_sel, 3);
+
+        if (cur_inputs.b || (cur_sel == 2 && cur_inputs.a)) {
+            play_audio(SELECT_OPTION_SFX, true);
+            return false;
+        }
+
+        if (cur_inputs.a) {
+            play_audio(SELECT_OPTION_SFX, true);
+            mp_send_msg_packed(mp_msg_ctrl, cur_sel == 0 ? mp_ctrl_power_sleep : mp_ctrl_power_restart);
+            if (cur_sel == 1) restart();
+            sleep_loop();
+            return true;
+        }
+
+        render_power_menu(cur_sel);
+        wait_and_push_frame();
+    }
+}
+
 void main_menu_loop() {
     multiplayer = false;
     mp_sync_awaiting = false;
     mp_sync_ready = false;
     mp_drain_rx();
+    power_request = -1;
 
     int cur_sel = 0;
     int NUM_OPTS = 4;
@@ -32,9 +112,40 @@ void main_menu_loop() {
 
     play_audio(TITLE_SONG, false);
 
+    uint32_t last_input_ms = to_ms_since_boot(get_absolute_time());
+
     while (1) {
         main_menu_loop_start:
         get_inputs();
+
+        const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+        if (any_button()) last_input_ms = now_ms;
+
+        bool away = false, slept = false;
+        if (raw_inputs.select && raw_inputs.start && raw_inputs.a && (cur_inputs.a || cur_inputs.start || cur_inputs.select)) {
+            play_audio(SELECT_OPTION_SFX, true);
+            slept = power_menu_loop();
+            away = true;
+        } else if (now_ms - last_input_ms >= AUTO_SLEEP_MS) {
+            sleep_loop();
+            slept = away = true;
+        }
+
+        if (power_request == mp_ctrl_power_restart) restart();
+        if (power_request == mp_ctrl_power_sleep) {
+            sleep_loop();
+            slept = away = true;
+        }
+
+        if (slept) {
+            render_main_menu(cur_sel, false);
+            fade(250, 1);
+            play_audio(TITLE_SONG, false);
+        }
+        if (away) {
+            last_input_ms = to_ms_since_boot(get_absolute_time());
+            continue;  //the input that ended it (a, b or the wake press) would count here too
+        }
 
         if (cur_inputs.up) {
             cur_sel = (cur_sel - 1 + NUM_OPTS) % NUM_OPTS;
@@ -46,7 +157,7 @@ void main_menu_loop() {
             play_audio(SWITCH_OPTION_SFX, true);
         }
 
-        if (cur_inputs.a || cur_inputs.start) {
+        if (cur_inputs.a) {
             break;
         }
 
@@ -90,6 +201,7 @@ void main_menu_loop() {
             
             render_main_menu(cur_sel, true);
             wait_and_push_frame();
+            power_request = -1;  //waiting for a game, not on the title screen
         }
 
         mp_sync_awaiting = false;
@@ -165,7 +277,7 @@ void high_scores_loop() {
 //brightness in percent of the default
 static const uint16_t brightness_levels[] = {25, 35, 45, 55, 65, 75, 85, 100, 141, 200, 250};
 #define BRIGHTNESS_LEVELS ((int)(sizeof(brightness_levels) / sizeof(brightness_levels[0])))
-#define BRIGHTNESS_LEVEL_DEF 2  //45%
+#define BRIGHTNESS_LEVEL_DEF 1  //35%
 //refresh rates offered below the fastest the brightness allows
 static const uint16_t refresh_rates[] = {30, 60, 120, 144, 240, 360, 480};
 #define REFRESH_RATES ((int)(sizeof(refresh_rates) / sizeof(refresh_rates[0])))
@@ -345,12 +457,12 @@ static bool display_options_input(int *cur_sel) {
     //     }
     // }
 
-    if (*cur_sel == 4 && (cur_inputs.a || cur_inputs.start)) {
+    if (*cur_sel == 4 && cur_inputs.a) {
         reset_display_options();
         play_audio(SELECT_OPTION_SFX, true);
     }
 
-    if ((*cur_sel == 3 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
+    if ((*cur_sel == 3 && cur_inputs.a) || cur_inputs.b) {
         play_audio(SELECT_OPTION_SFX, true);
         return true;
     }
@@ -404,13 +516,13 @@ static bool game_options_input(int *cur_sel) {
         }
     }
 
-    if (sel == 5 && (cur_inputs.a || cur_inputs.start)) {
+    if (sel == 5 && cur_inputs.a) {
         reset_game_options();
         play_audio(SELECT_OPTION_SFX, true);
     }
 
     //go back
-    if ((sel == 4 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
+    if ((sel == 4 && cur_inputs.a) || cur_inputs.b) {
         play_audio(SELECT_OPTION_SFX, true);
         return true;
     }
@@ -453,12 +565,12 @@ static bool audio_options_input(int *cur_sel) {
         }
     }
 
-    if (sel == 4 && (cur_inputs.a || cur_inputs.start)) {
+    if (sel == 4 && cur_inputs.a) {
         reset_audio_settings();
         play_audio(SELECT_OPTION_SFX, true);
     }
 
-    if ((sel == 3 && (cur_inputs.a || cur_inputs.start)) || cur_inputs.b) {
+    if ((sel == 3 && cur_inputs.a) || cur_inputs.b) {
         play_audio(SELECT_OPTION_SFX, true);
         return true;
     }
@@ -491,11 +603,11 @@ void options_loop() {
 
         if (page == options_menu) {
             move_selection(&cur_sel, OPTIONS_MENU_ITEMS);
-            if (cur_inputs.b || (cur_sel == 3 && (cur_inputs.a || cur_inputs.start))) {
+            if (cur_inputs.b || (cur_sel == 3 && cur_inputs.a)) {
                 play_audio(SELECT_OPTION_SFX, true);
                 break;
             }
-            if (cur_inputs.a || cur_inputs.start) {
+            if (cur_inputs.a) {
                 page = cur_sel == 0 ? game_options : cur_sel == 1 ? audio_options : display_options;
                 cur_sel = 0;
                 play_audio(SELECT_OPTION_SFX, true);
@@ -554,7 +666,7 @@ static bool password_loop() {
             play_audio(SWITCH_OPTION_SFX, true);
         }
 
-        if (cur_inputs.a || cur_inputs.start) {
+        if (cur_inputs.a) {
             if (cursor < PASSWORD_LEN - 1) {
                 cursor++;
                 play_audio(MOVE_SFX, true);
@@ -587,7 +699,7 @@ static bool admin_confirm(const char *line1, const char *line2, bool line1_red) 
             return false;
         }
 
-        if (cur_inputs.a || cur_inputs.start) {
+        if (cur_inputs.a) {
             play_audio(SELECT_OPTION_SFX, true);
             if (cur_sel == 1) return false;
             //the flash rewrite stalls the display: leave it dark rather than frozen mid-scan
@@ -624,7 +736,7 @@ static void remove_score_loop() {
             return;
         }
 
-        if ((cur_inputs.a || cur_inputs.start) && num_high_scores) {
+        if (cur_inputs.a && num_high_scores) {
             play_audio(SELECT_OPTION_SFX, true);
             char name[NAME_LEN + 1], question[NAME_LEN + 2];
             name_text(high_scores[sel].name, name);
@@ -662,7 +774,7 @@ static void add_score_loop() {
             play_audio(SWITCH_OPTION_SFX, true);
         }
 
-        if (cur_inputs.a || cur_inputs.start) {
+        if (cur_inputs.a) {
             if (cursor < SCORE_DIGITS - 1) {
                 cursor++;
                 play_audio(MOVE_SFX, true);
@@ -694,12 +806,12 @@ static void admin_menu_loop() {
         if (scores_admin_contested()) return;
         move_selection(&cur_sel, 4);
 
-        if (cur_inputs.b || (cur_sel == 3 && (cur_inputs.a || cur_inputs.start))) {
+        if (cur_inputs.b || (cur_sel == 3 && cur_inputs.a)) {
             play_audio(SELECT_OPTION_SFX, true);
             return;
         }
 
-        if (cur_inputs.a || cur_inputs.start) {
+        if (cur_inputs.a) {
             play_audio(SELECT_OPTION_SFX, true);
             if (cur_sel == 0) {
                 if (admin_confirm("reset", "all scores?", true)) scores_reset();
@@ -752,10 +864,10 @@ static bool name_entry_loop(uint32_t new_score, int *saved_place) {
                 play_audio(SWITCH_OPTION_SFX, true);
             }
 
-            if (cur_inputs.b || (popup_sel == 1 && (cur_inputs.a || cur_inputs.start))) {
+            if (cur_inputs.b || (popup_sel == 1 && cur_inputs.a)) {
                 popup_sel = -1;
                 play_audio(SELECT_OPTION_SFX, true);
-            } else if (cur_inputs.a || cur_inputs.start) {
+            } else if (cur_inputs.a) {
                 if (name_is_blank(name) || name_is_rude(name)) {
                     rude = !name_is_blank(name);
                     popup_sel = -1;
@@ -773,7 +885,7 @@ static bool name_entry_loop(uint32_t new_score, int *saved_place) {
                 play_audio(SWITCH_OPTION_SFX, true);
             }
 
-            if (cur_inputs.a || cur_inputs.start) {
+            if (cur_inputs.a) {
                 if (cursor < NAME_LEN - 1) cursor++;
                 else popup_sel = 0;
                 play_audio(MOVE_SFX, true);
@@ -802,7 +914,7 @@ static bool record_confirm_loop(bool quitting) {
             return false;
         }
 
-        if (cur_inputs.a || cur_inputs.start) {
+        if (cur_inputs.a) {
             play_audio(SELECT_OPTION_SFX, true);
             return cur_sel == 0;
         }
@@ -857,7 +969,7 @@ void game_over_loop() {
 
         quit = cur_sel == num_opts - 1;
 
-        if (cur_inputs.a || cur_inputs.start) {
+        if (cur_inputs.a) {
             if (num_opts == 3 && cur_sel == 1) {
                 if (saved) continue;
                 play_audio(SELECT_OPTION_SFX, true);

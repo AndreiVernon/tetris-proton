@@ -49,6 +49,8 @@ void audio_settings_changed();
 //call after changing a display setting; sends every synced setting to the other console
 void settings_changed();
 void reset_audio_settings();
+//silent while asleep, out of the shared music like with it turned off
+void sound_sleep(bool asleep);
 
 //called from the UART interrupt
 void sound_peer_want(uint8_t want);
