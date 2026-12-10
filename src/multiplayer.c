@@ -12,6 +12,7 @@
 #include "board.h"
 #include "sound.h"
 #include "scores.h"
+#include "modes.h"
 
 #define UART_INST uart0
 #define UART_IRQ UART_IRQ_NUM(UART_INST)
@@ -33,7 +34,8 @@ static const struct {
     [MP_LINES]          = {1, false},
     [MP_GAME_OVER]      = {1, false},
     [MP_PAUSE]          = {1, false},
-    [MP_GAME_OPTS]      = {sizeof(mp_game_opts_t), false},
+    [MP_LOBBY]          = {sizeof(mp_lobby_t), false},
+    [MP_FINAL]          = {4, false},
     [MP_MUSIC_SYNC]     = {sizeof(mp_music_sync_t), true},
     [MP_MUSIC_WANT]     = {1, true},
     [MP_MUSIC_PAUSE]    = {1, true},
@@ -70,6 +72,8 @@ volatile bool mp_sync_ready = false;
 volatile bool mp_sync_awaiting = false;
 volatile int mp_pause_received = 0; //1 = pause, -1 = unpause
 volatile bool mp_game_conn_received = false;
+volatile bool mp_peer_final_heard = false;
+volatile uint32_t mp_peer_final_score;
 
 static uint16_t crc16(const uint8_t *data, int len) {
     uint16_t crc = 0xFFFF;
@@ -207,23 +211,31 @@ static void handle(mp_type_t type, const uint8_t *p) {
             break;
 
         case MP_GAME_OVER:
+            //sprint race: both finished before hearing the other
+            if (multiplayer && in_game && cur_mode == MODE_SPRINT && game_over == -1 && p[0] == mp_over_won) {
+                game_over = 4;
+                break;
+            }
             //first result wins: a late quit can't overwrite a win, and a simultaneous loss stays a loss
             if (!multiplayer || game_over != 0) break;
             if (p[0] == mp_over_lost) game_over = -1;
             if (p[0] == mp_over_quit) game_over = 2;
+            if (p[0] == mp_over_won) game_over = 1;
             break;
 
         case MP_PAUSE:
             if (multiplayer && in_game) mp_pause_received = p[0] ? 1 : -1;
             break;
 
-        case MP_GAME_OPTS: {
-            if (!multiplayer) break;
-            const mp_game_opts_t *opts = (const mp_game_opts_t *)p;
-            if (opts->start_level < start_level) start_level_effective = opts->start_level;
-            if (opts->level_timer > mp_level_timer) mp_level_timer_effective = opts->level_timer;
+        case MP_LOBBY:
+            lobby_peer((const mp_lobby_t *)p);
             break;
-        }
+
+        case MP_FINAL:
+            if (!multiplayer) break;
+            memcpy((void *)&mp_peer_final_score, p, 4);
+            mp_peer_final_heard = true;
+            break;
 
         case MP_MUSIC_SYNC:
             sound_peer_sync((const mp_music_sync_t *)p);

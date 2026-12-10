@@ -9,6 +9,7 @@
 #include "input.h"
 #include "sound.h"
 #include "multiplayer.h"
+#include "modes.h"
 
 #define DISCONNECT_CHECK_MS 80  //check for connection presence every x ms
 #define PING_INTERVAL_MS 20  //several pings per check window, so one lost byte isn't a disconnect
@@ -19,11 +20,17 @@
 #define GRAVITY_INCREASE 0.007
 #define GRAVITY_SOFT_MULT 20  //how much soft drop multiplies gravity by
 
-#define LINES_PER_LEVEL 5
 #define FIXED_LINES_PER_LEVEL 8
 
 #define LOCK_DOWN_TIMER 0.5  //in s
 #define LOCK_RESET_LIMIT 15
+
+#define COUNTDOWN_STEP_MS 1000
+#define CHEESE_ON_BOARD 10  //cheese race rows in play at once
+//survival: a garbage row this long after the start, then sooner after each one
+#define SURVIVAL_FIRST_MS 9000
+#define SURVIVAL_STEP_MS 150
+#define SURVIVAL_MIN_MS 1000
 
 uint8_t matrix[M_HEIGHT][M_WIDTH] = {0};
 
@@ -50,7 +57,17 @@ bool game_paused = false;  //1 = pause, 2 = mp connection lost, 3 = mp connectio
 
 uint32_t game_start_time;  //in ms
 uint32_t game_paused_time;  //in ms
-int final_time;  //in s
+uint32_t final_time_ms;
+static bool final_time_set;
+
+static bool blitz_time_up;
+#define BLITZ_RESULT_WAIT_MS 1000  //multiplayer blitz: for the other console's final score
+#define SPRINT_TIE_WAIT_MS 100
+
+int cheese_cleared = 0;
+static int cheese_added;
+static int rows_risen;  //survival
+static uint32_t next_rise_ms;
 
 volatile int generation_timer_flag = -1;  //-1 = not armed, 0 = armed, 1 = fired
 repeating_timer_t generation_timer = {0};
@@ -70,11 +87,6 @@ volatile int garbage_queue = 0;  //neg is receiving, pos is sending
 
 int cur_sel = 0;  //for pause menu
 
-int mp_level_timer = MP_LEVEL_TIMER_DEF;
-int mp_level_timer_effective = MP_LEVEL_TIMER_DEF;
-int start_level = START_LEVEL_DEF;
-int start_level_effective;
-bool fixed_level_system = FIXED_LEVEL_SYSTEM_DEF;
 
 //back-to-back active flag
 bool back_to_back_active = false;
@@ -135,8 +147,9 @@ void init_game_blank() {
 }
 
 void update_gravity() {
-    //(0.8 - ((level - 1) * 0.007))^(level - 1)
-    gravity = pow((0.8 - ((level - 1) * GRAVITY_INCREASE)), (level - 1));
+    const uint32_t g = level < (uint32_t)cur_gravity ? (uint32_t)cur_gravity : level;
+    //(0.8 - ((g - 1) * 0.007))^(g - 1)
+    gravity = pow((0.8 - ((g - 1) * GRAVITY_INCREASE)), (g - 1));
 }
 
 //returns time in ms
@@ -144,14 +157,34 @@ uint32_t get_game_time() {
     return to_ms_since_boot(get_absolute_time()) - game_start_time;
 }
 
+//0 before the start, stopped at the end
+uint32_t game_time_ms() {
+    if (final_time_set) return final_time_ms;
+    if (!in_game) return 0;
+    return game_paused ? game_paused_time - game_start_time : get_game_time();
+}
+
+static bool battle() {
+    return multiplayer && cur_mode == MODE_BATTLE;
+}
+
 void reset_game() {
     //clear the playfield
     memset(matrix, EMPTY, sizeof(matrix));
 
     score = 0;
-    level = start_level;
+    level = cur_level;
     total_lines_cleared = 0;
     update_gravity();
+
+    cheese_cleared = 0;
+    cheese_added = 0;
+    rows_risen = 0;
+    next_rise_ms = SURVIVAL_FIRST_MS;
+    final_time_ms = 0;
+    final_time_set = false;
+    blitz_time_up = false;
+    mp_peer_final_heard = false;
 
     game_over = 0;
     game_paused = false;
@@ -186,14 +219,8 @@ void reset_game() {
     lock_reset_count = 0;
     lowest_height_reached = M_HEIGHT;
 
-    //here, well before the other console sends its options (after the fade in game_loop)
-    mp_level_timer_effective = mp_level_timer;
-    start_level_effective = start_level;
-
     total_lines_sent = 0;
     total_lines_rcvd = 0;
-
-    final_time = 0;
 
     back_to_back_active = false;
     combo_counter = -1;
@@ -547,6 +574,7 @@ int check_lines() {
 
         //line has been cleared
         if (cleared_cnt == M_WIDTH) {
+            if (memchr(matrix[y], GARBAGE, M_WIDTH)) cheese_cleared++;
             shift_lines(y, -1);
             //next line was pulled down to current y, don't skip it
             y--;
@@ -587,7 +615,7 @@ int drop_piece(int drop_count) {
 
 //add garbage to matrix
 void add_garbage() {
-    if (!multiplayer) return;
+    if (!battle()) return;
 
     //take the incoming lines in one step: the UART IRQ also changes garbage_queue
     uint32_t irq = save_and_disable_interrupts();
@@ -617,8 +645,44 @@ void add_garbage() {
     }
 }
 
+//cheese race and survival: one garbage row pushed in from below. Its hole is never right above the
+//one below it, so rows can't be dug through in one straight drop.
+static void add_cheese_row() {
+    int below = -1;
+    if (memchr(matrix[0], GARBAGE, M_WIDTH)) {
+        const uint8_t *hole = memchr(matrix[0], EMPTY, M_WIDTH);
+        if (hole) below = hole - matrix[0];
+    }
+
+    int hole;
+    do {
+        hole = get_rand_32_uniform_scaled(M_WIDTH);
+    } while (hole == below);
+
+    shift_lines(0, 1);
+    for (int x = 0; x < M_WIDTH; x++) matrix[0][x] = x == hole ? EMPTY : GARBAGE;
+
+    if (active_piece.shape != INACTIVE && is_colliding(false)) active_piece.y++;
+}
+
+static void fill_cheese() {
+    while (cheese_added - cheese_cleared < CHEESE_ON_BOARD && cheese_added < cur_lines) {
+        add_cheese_row();
+        cheese_added++;
+    }
+}
+
+//reached the goal; in a race the other console has lost, unless it got there first
+static void finish() {
+    const uint32_t irq = save_and_disable_interrupts();
+    const bool first = game_over == 0;
+    if (first) game_over = -1;
+    restore_interrupts(irq);
+    if (first && multiplayer) mp_send_u8(MP_GAME_OVER, mp_over_won);
+}
+
 void send_garbage(int amount) {
-    if (!multiplayer) return;
+    if (!battle()) return;
 
     //cancel incoming lines first, in one step: the UART IRQ also changes garbage_queue
     uint32_t irq = save_and_disable_interrupts();
@@ -852,34 +916,24 @@ bool perfect_clear_check() {
 void calculate_level() {
     int offset;
 
-    if (multiplayer) {
-        if (mp_level_timer_effective <= 0 || mp_level_timer_effective >= 41) return;
+    if (cur_mode == MODE_BATTLE) {
+        if (cur_level_timer <= 0 || cur_level_timer >= LEVEL_TIMER_OFF) return;
 
-        if (start_level_effective <= 1) offset = 0;
-        else offset = start_level_effective - 1;
+        if (cur_level <= 1) offset = 0;
+        else offset = cur_level - 1;
 
-        level = get_game_time() / 1000 / mp_level_timer_effective + 1 + offset;
+        level = get_game_time() / 1000 / cur_level_timer + 1 + offset;
 
+    } else if (cur_mode == MODE_CLASSIC || cur_mode == MODE_BLITZ) {
+        if (cur_level <= 1) offset = 0;
+        else offset = (cur_level - 1) * FIXED_LINES_PER_LEVEL;
+
+        level = (total_lines_cleared + offset) / FIXED_LINES_PER_LEVEL + 1;
     } else {
-        if (fixed_level_system) {
-            //(start_level-1)*10
-            if (start_level_effective <= 1) offset = 0;
-            else offset = (start_level_effective - 1) * FIXED_LINES_PER_LEVEL;
-
-            level = (total_lines_cleared + offset) / FIXED_LINES_PER_LEVEL + 1;
-        } else {
-            //5 + 10 + ... + 5*(start_level-1)
-            if (start_level_effective <= 1) offset = 0;
-            else offset = ((start_level_effective - 1) * (5 + 5 * (start_level_effective - 1))) / 2;
-
-            double a = LINES_PER_LEVEL;
-            double L = (double)(total_lines_cleared + offset);
-            double n_real = (sqrt(a*a + 2.0*a*4.0*L) - a) / (2.0*a);
-            level = (int)n_real + 1;
-        }
+        return;  //the other modes keep their starting gravity
     }
 
-    if (level > 15) level = 15;
+    if (level > MAX_LEVEL) level = MAX_LEVEL;
     if (level < 1) level = 1;
 }
 
@@ -1071,13 +1125,19 @@ void update_clear() {
     //apply calculated score and send garbage if multiplayer
     add_score(base_score);
 
-    if (multiplayer && lines_to_send > 0) send_garbage(lines_to_send);
+    if (lines_to_send > 0) send_garbage(lines_to_send);
 
     calculate_level();
 
     hold_avail = true;
     active_piece.shape = INACTIVE;
     cur_phase = GENERATION;
+
+    if (cur_mode == MODE_SPRINT && total_lines_cleared >= cur_lines) finish();
+    if (cur_mode == MODE_CHEESE) {
+        if (cheese_cleared >= cur_lines) finish();
+        else fill_cheese();
+    }
 }
 
 void update_game() {
@@ -1136,7 +1196,9 @@ void pause_game() {
     render_frame();
 
     if (game_connected) {
-        int NUM_OPTS = 2;
+        //resume, restart (singleplayer), quit
+        const int NUM_OPTS = multiplayer ? 2 : 3;
+        const int quit_sel = NUM_OPTS - 1;
         bool can_resume = to_ms_since_boot(get_absolute_time()) - game_paused_time >= PAUSE_RESUME_DELAY_MS;
         if (cur_inputs.up) {
             cur_sel = (cur_sel - 1 + NUM_OPTS) % NUM_OPTS;
@@ -1164,10 +1226,14 @@ void pause_game() {
                 game_paused = false;
             }
 
-            if (cur_sel == 1) {
+            if (cur_sel == quit_sel) {
                 play_audio(SELECT_OPTION_SFX, true);
                 if (multiplayer) mp_send_u8(MP_GAME_OVER, mp_over_quit);
                 game_over = 2;
+                game_paused = false;
+            } else if (cur_sel == 1) {
+                play_audio(SELECT_OPTION_SFX, true);
+                game_over = 3;
                 game_paused = false;
             }
         }
@@ -1176,7 +1242,7 @@ void pause_game() {
             game_paused = false;
         }
 
-        render_pause(cur_sel);
+        render_pause(cur_sel, !multiplayer);
     }
 
     if (!game_connected) {
@@ -1192,20 +1258,54 @@ void pause_game() {
     }
 }
 
+//3, 2, 1 a second apart, then the start a second after the 1
+static void countdown() {
+    const uint32_t start = to_ms_since_boot(get_absolute_time());
+    for (int n = 3; n >= 1; n--) {
+        play_audio(MOVE_SFX, true);
+        while (to_ms_since_boot(get_absolute_time()) - start < (uint32_t)(4 - n) * COUNTDOWN_STEP_MS) {
+            render_countdown(n);
+            wait_and_push_frame();
+        }
+    }
+}
+
+//blitz's time limit, survival's rising garbage
+static void mode_tick() {
+    if (cur_mode == MODE_BATTLE) return;
+    const uint32_t t = get_game_time();
+
+    if (cur_mode == MODE_BLITZ && t >= BLITZ_MS && !blitz_time_up) {
+        blitz_time_up = true;
+        final_time_ms = BLITZ_MS;
+        final_time_set = true;
+        const uint32_t irq = save_and_disable_interrupts();
+        if (game_over == 0) game_over = -1;
+        restore_interrupts(irq);
+        if (multiplayer) mp_send(MP_FINAL, &score, sizeof(score));
+    }
+
+    if (cur_mode == MODE_SURVIVAL) {
+        while (t >= next_rise_ms && !game_over) {
+            add_cheese_row();
+            rows_risen++;
+            const int gap = SURVIVAL_FIRST_MS - rows_risen * SURVIVAL_STEP_MS;
+            next_rise_ms += gap > SURVIVAL_MIN_MS ? gap : SURVIVAL_MIN_MS;
+            play_audio(GARBAGE_SFX, true);
+        }
+    }
+}
+
 void game_loop() {
     play_audio(SILENCE_SONG, false);
     reset_game();
+    if (!multiplayer && cur_mode == MODE_CHEESE) fill_cheese();
 
     if (multiplayer) mp_drain_rx();
 
     render_frame();
     fade(250, 1);
     sleep_ms(100);
-
-    if (multiplayer) {
-        const mp_game_opts_t opts = {.start_level = start_level, .level_timer = mp_level_timer};
-        mp_send(MP_GAME_OPTS, &opts, sizeof(opts));
-    }
 
     play_audio(GAME_START_SFX, true);
     if (multiplayer) {
@@ -1223,8 +1323,10 @@ void game_loop() {
         }
     }
 
+    if (mode_info[cur_mode].timed) countdown();
+
     game_start_time = to_ms_since_boot(get_absolute_time());
-    level = start_level_effective;
+    level = cur_level;
 
     game_connected = true;
     if (multiplayer) {
@@ -1277,9 +1379,24 @@ void game_loop() {
             
         }
 
-        if (!game_paused) update_game();
+        if (!game_paused) {
+            mode_tick();
+            if (!game_over) update_game();
 
-        if (!game_paused) render_frame();
+            //zen: topping out clears the board instead
+            if (game_over == 1 && !multiplayer && cur_mode == MODE_ZEN) {
+                memset(matrix, EMPTY, sizeof(matrix));
+                game_over = 0;
+                play_audio(CLEAR4_SFX, true);
+            }
+
+            if (game_over && !final_time_set) {
+                final_time_ms = get_game_time();
+                final_time_set = true;
+            }
+
+            render_frame();
+        }
 
         wait_and_push_frame();
     }
@@ -1288,6 +1405,28 @@ void game_loop() {
     //send the result before clearing in_game: pings arriving after that get a quit reply,
     //which must reach the other console after the result
     if (game_over == 1 && multiplayer) mp_send_u8(MP_GAME_OVER, mp_over_lost);
+
+    //multiplayer blitz: both time up, the higher score wins. No final score means the other console
+    //topped out first.
+    if (multiplayer && blitz_time_up && game_over == -1) {
+        const uint32_t wait_start = to_ms_since_boot(get_absolute_time());
+        while (!mp_peer_final_heard && game_over == -1 &&
+               to_ms_since_boot(get_absolute_time()) - wait_start < BLITZ_RESULT_WAIT_MS) {
+            wait_and_push_frame();
+        }
+        if (mp_peer_final_heard && game_over == -1) {
+            if (mp_peer_final_score > score) game_over = 1;
+            else if (mp_peer_final_score == score) game_over = 4;
+        }
+    }
+
+    //sprint race: the other console's finish, sent before it heard this one's, makes a tie
+    if (multiplayer && cur_mode == MODE_SPRINT && game_over == -1) {
+        const uint32_t wait_start = to_ms_since_boot(get_absolute_time());
+        while (game_over == -1 && to_ms_since_boot(get_absolute_time()) - wait_start < SPRINT_TIE_WAIT_MS) {
+            wait_and_push_frame();
+        }
+    }
 
     in_game = false;
     cancel_generation_timer();
@@ -1298,7 +1437,7 @@ void game_loop() {
     play_audio(SILENCE_SONG, false);
     song_paused = false;
 
-    final_time = (to_ms_since_boot(get_absolute_time()) - game_start_time) / 1000;
+    if (!final_time_set) final_time_ms = get_game_time();
 
     if (game_over == 1) {
         play_audio(GAME_OVER_SFX, true);
@@ -1310,8 +1449,13 @@ void game_loop() {
         memset(matrix, S_PIECE, sizeof(matrix));
     }
 
-    if (game_over == 2) {
-        cur_screen = title_screen;
+    if (game_over == 4) {
+        play_audio(STAGE_CLEAR_SFX, true);
+        memset(matrix, O_PIECE, sizeof(matrix));
+    }
+
+    if (game_over == 2 || game_over == 3) {
+        cur_screen = game_over == 3 ? game_screen : title_screen;
         return;
     }
 

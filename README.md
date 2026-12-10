@@ -1,13 +1,13 @@
 # Tetris - Purdue Proton
 
-This project implements a multiplayer Tetris variant on the Raspberry Pi 2350B, also found on the Raspberry Pi Pico 2.
+This project implements a Tetris variant with several gamemodes on the Raspberry Pi 2350B, also found on the Raspberry Pi Pico 2.
 
-This project was created in 2025 with minimal LLM input. LLM assisted areas include the display driver in PIO and T-Spin detection logic. All art assets, including fonts, were drawn by hand.
+This project was created in 2025 with minimal LLM input. LLM assisted areas included the display driver in PIO and T-Spin detection logic. Since Dec 2026, major changes have been made to the project using agentic coding. All art assets, including fonts, were drawn by hand.
 
 
 ## Overview
 
-Battle Tetris runs on a 64×64 RGB LED matrix and supports head-to-head multiplayer using UART communication between two Proton boards.
+Tetris runs on a 64×64 RGB LED matrix and supports head-to-head multiplayer using UART communication between two Proton boards.
   
 Gameplay uses an NES controller for input, includes custom audio playback over PWM, and features a full UI rendered with a custom bitmap font.
 
@@ -20,15 +20,21 @@ Gameplay uses an NES controller for input, includes custom audio playback over P
 ## Core Features
 
 - **LED Matrix Graphics**  
-  Rendering to a 64×64 Adafruit matrix using PIO and two framebuffers. Display driver written from scratch, art drawn by hand.
+  Rendering to a 64×64 Adafruit matrix using PIO and two framebuffers, with the refresh run entirely in PIO and DMA. 10-bit color with adjustable bit depth, brightness and refresh rate. Display driver written from scratch, art drawn by hand.
 
 - **NES Controller Input**  
   GPIO-based polling and detection of an original NES controller.
 
-- **Multiplayer Support**  
-  Board-to-board communication over UART via a USB-A cable for real-time competitive gameplay. Advanced sync logic ensures game states don't desynchronize.
+- **Game Modes**  
+  Six singleplayer modes (classic, blitz, sprint, zen, survival and cheese race) and three multiplayer modes (battle, blitz race and sprint race).
 
-- **Audio System**
+- **Multiplayer Support**  
+  Board-to-board communication over UART via a USB-A cable for real-time competitive gameplay, using CRC-checked packets.
+
+- **Leaderboards**  
+  High scores for each mode, saved to flash and kept in sync between both consoles, with an admin panel for managing entries.
+
+- **Audio System**  
   PWM-based playback of music and sound effects through a filtered line-level output, with double-buffered DMA streaming.
 
 ## Team Roles

@@ -4,35 +4,39 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "multiplayer.h"
+#include "modes.h"
 
-#define MAX_SCORES 100
+//shown, saved and synced per board
+#define BOARD_MAX 50
+//kept in RAM until the next boot, so a removal can bring the ones below the shown back up
+#define BOARD_KEEP 100
 #define NAME_LEN 6
-#define MIN_SAVED_SCORE 1000
 
 typedef struct {
     char name[NAME_LEN];  //' ', A-Z, 0-9
-    uint32_t score;
+    uint32_t score;       //a score, or a time in ms
     uint32_t id;          //random: tells apart equal scores when merging with the other console
+    uint8_t board;
     bool stored;          //written to flash
 } score_entry_t;
 
-//highest first
-extern score_entry_t high_scores[MAX_SCORES];
-extern int num_high_scores;
+//best first; num_high_scores counts the shown ones, at most BOARD_MAX
+extern score_entry_t high_scores[NUM_BOARDS][BOARD_KEEP];
+extern int num_high_scores[NUM_BOARDS];
 
 //at boot, before core 1 and the UART start
 void scores_init();
 
-//0-based place a new score would take, -1 if it doesn't make the table
-int scores_place(uint32_t score);
-//adds the score, writes it and anything pending to flash and sends it to the other console;
+//0-based place a new value would take, -1 if it doesn't make the board
+int scores_place(board_t board, uint32_t value);
+//adds the value, writes it and anything pending to flash and sends it to the other console;
 //returns its place
-int scores_save(const char name[NAME_LEN], uint32_t score);
+int scores_save(board_t board, const char name[NAME_LEN], uint32_t value);
 //writes scores received from the other console
 void scores_flush();
 //admin: rewrite the flash (the display and audio stall for ~50 ms) and replace the other console's table
-void scores_remove(int index);
-void scores_reset();
+void scores_remove(board_t board, int index);
+void scores_reset(board_t board);
 //every frame: syncs the table with the other console
 void scores_tick();
 

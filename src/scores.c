@@ -14,14 +14,18 @@
 #define STORE_OFFSET (PICO_FLASH_SIZE_BYTES - STORE_SECTORS * FLASH_SECTOR_SIZE)
 #define RECORD_SIZE 16
 #define RECORD_DATA 14  //then a CRC-16
-#define RECORD_MAGIC 0x5C
-#define EPOCH_MAGIC 0x5D  //the table's epoch, the first record of a compacted table
+#define RECORD_MAGIC 0x5C  //a classic score
+#define EPOCH_MAGIC 0x5D   //the table's epoch, the first record of a compacted table
+#define BOARD_MAGIC 0x60   //+ board, a score on another board
 #define SLOTS_PER_PAGE ((int)(FLASH_PAGE_SIZE / RECORD_SIZE))
 #define SLOTS_PER_SECTOR ((int)(FLASH_SECTOR_SIZE / RECORD_SIZE))
 #define TOTAL_SLOTS (STORE_SECTORS * SLOTS_PER_SECTOR)
 
+//compacting writes a full copy of the table before erasing the old one
+_Static_assert(1 + NUM_BOARDS * BOARD_MAX <= STORE_SECTORS / 2 * SLOTS_PER_SECTOR, "two copies of the table must fit");
+
 //each console sends a checksum of its table every SUMMARY_MS; on a mismatch the other sends its
-//whole table, a run of RUN_ENTRIES every RUN_MS. Both then hold the merged top MAX_SCORES.
+//whole table, a run of RUN_ENTRIES every RUN_MS. Both then hold the merged top BOARD_MAX of each board.
 //Removing scores raises the epoch: a console that sees a higher one drops its table for the other's,
 //so the removed scores can't merge back in.
 #define SUMMARY_MS 1000
@@ -31,20 +35,21 @@
 #define ADMIN_LOCK_US 200000
 #define ADMIN_LOCK_TIMEOUT_US 500000
 
-score_entry_t high_scores[MAX_SCORES];
-int num_high_scores;
+score_entry_t high_scores[NUM_BOARDS][BOARD_KEEP];
+int num_high_scores[NUM_BOARDS];
+static int num_kept[NUM_BOARDS];  //shown and below
 
 static uint16_t epoch;
 static bool needs_compact;  //the table was replaced by the other console's
 //after the other console removes scores, its table is collected here and replaces this one once it's
 //whole (matches the other's checksum), so the old table stays up instead of an empty one
-static score_entry_t staged[MAX_SCORES];
-static int num_staged;
+static score_entry_t staged[NUM_BOARDS][BOARD_KEEP];
+static int num_staged[NUM_BOARDS];
 static bool staging;
 static uint32_t staging_target;
 static int write_slot = -1;  //-1: none known
 
-static int send_pos = -1;  //next entry of a whole-table send, -1 when not sending
+static int send_pos = -1;  //next entry of a whole-table send, counting through the boards; -1 when not sending
 static score_entry_t send_new[4];
 static int num_send_new;
 static uint32_t last_summary_ms, last_run_ms;
@@ -106,44 +111,74 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *data, int len) {
     return crc;
 }
 
-//highest score first; equal scores by id, so both consoles keep the same order
+//best first; equal values by id, so both consoles keep the same order
 static bool ranks_above(const score_entry_t *a, const score_entry_t *b) {
-    return a->score != b->score ? a->score > b->score : a->id < b->id;
+    if (a->score != b->score) return board_info[a->board].lower_better ? a->score < b->score : a->score > b->score;
+    return a->id < b->id;
 }
 
 static bool same_entry(const score_entry_t *a, const score_entry_t *b) {
-    return a->id == b->id && a->score == b->score && !memcmp(a->name, b->name, NAME_LEN);
+    return a->id == b->id && a->score == b->score && a->board == b->board && !memcmp(a->name, b->name, NAME_LEN);
 }
 
-//returns its place, -1 if it didn't make the table or is already in it
-static int insert_into(score_entry_t *table, int *count, const score_entry_t *e) {
+//returns its place, -1 if it didn't make the kept ones or is already in them
+static int insert_into(score_entry_t tables[][BOARD_KEEP], int counts[], const score_entry_t *e) {
+    score_entry_t *table = tables[e->board];
+    int *count = &counts[e->board];
+
     for (int i = 0; i < *count; i++) {
         if (same_entry(&table[i], e)) return -1;
     }
 
     int pos = 0;
     while (pos < *count && ranks_above(&table[pos], e)) pos++;
-    if (pos >= MAX_SCORES) return -1;
+    if (pos >= BOARD_KEEP) return -1;
 
-    const int kept = *count < MAX_SCORES ? *count : MAX_SCORES - 1;
+    const int kept = *count < BOARD_KEEP ? *count : BOARD_KEEP - 1;
     memmove(&table[pos + 1], &table[pos], (kept - pos) * sizeof(score_entry_t));
     table[pos] = *e;
-    if (*count < MAX_SCORES) (*count)++;
+    if (*count < BOARD_KEEP) (*count)++;
     return pos;
 }
 
-static int insert_entry(const score_entry_t *e) {
-    return insert_into(high_scores, &num_high_scores, e);
+static void count_shown() {
+    for (int b = 0; b < NUM_BOARDS; b++) num_high_scores[b] = num_kept[b] < BOARD_MAX ? num_kept[b] : BOARD_MAX;
 }
 
-int scores_place(uint32_t score) {
-    if (score < MIN_SAVED_SCORE) return -1;
+static int insert_entry(const score_entry_t *e) {
+    const int place = insert_into(high_scores, num_kept, e);
+    count_shown();
+    return place;
+}
+
+static int total_scores() {
+    int n = 0;
+    for (int b = 0; b < NUM_BOARDS; b++) n += num_high_scores[b];
+    return n;
+}
+
+//the k-th score counting through the boards in order
+static score_entry_t *entry_at(int k) {
+    for (int b = 0; b < NUM_BOARDS; b++) {
+        if (k < num_high_scores[b]) return &high_scores[b][k];
+        k -= num_high_scores[b];
+    }
+    return NULL;
+}
+
+int scores_place(board_t board, uint32_t value) {
+    if (board < 0 || board >= NUM_BOARDS) return -1;
+    if (value > SCORE_MAX) value = SCORE_MAX;
+
+    const bool lower = board_info[board].lower_better;
+    const score_entry_t *table = high_scores[board];
     int place = 0;
-    while (place < num_high_scores && high_scores[place].score >= score) place++;
-    return place < MAX_SCORES ? place : -1;
+    while (place < num_high_scores[board] && (lower ? table[place].score <= value : table[place].score >= value)) place++;
+    return place < BOARD_MAX ? place : -1;
 }
 
 static bool valid_entry(const score_entry_t *e) {
+    if (e->board >= NUM_BOARDS) return false;
     for (int i = 0; i < NAME_LEN; i++) {
         if (char_code(e->name[i]) < 0) return false;
     }
@@ -160,8 +195,33 @@ static bool record_ok(const uint8_t *rec, uint8_t magic) {
     return rec[0] == magic && crc16(rec, RECORD_DATA) == (rec[14] | rec[15] << 8);
 }
 
+//each board's number in flash records. A removed board's number isn't reused: its old records are
+//dropped instead of landing on another board
+static const uint8_t board_codes[NUM_BOARDS] = {
+    [BOARD_CLASSIC] = 0, [BOARD_SPRINT_20] = 1, [BOARD_SPRINT_40] = 2,
+    [BOARD_CHEESE_10] = 3, [BOARD_CHEESE_20] = 4, [BOARD_CHEESE_40] = 5,
+    //6: cheese 100
+    [BOARD_BLITZ] = 7, [BOARD_SURVIVAL] = 8,
+};
+#define MAX_BOARD_CODE 8
+_Static_assert(BOARD_MAGIC + MAX_BOARD_CODE < 0x100, "board record magic");
+
+static uint8_t record_magic(int board) {
+    return board ? BOARD_MAGIC + board_codes[board] : RECORD_MAGIC;
+}
+
+//-1 if it isn't a score, or is on a removed board
+static int record_board(const uint8_t *rec) {
+    if (rec[0] == RECORD_MAGIC) return 0;
+    if (rec[0] <= BOARD_MAGIC || rec[0] > BOARD_MAGIC + MAX_BOARD_CODE) return -1;
+    for (int b = 1; b < NUM_BOARDS; b++) {
+        if (board_codes[b] == rec[0] - BOARD_MAGIC) return b;
+    }
+    return -1;
+}
+
 static void encode_record(const score_entry_t *e, uint8_t *rec) {
-    rec[0] = RECORD_MAGIC;
+    rec[0] = record_magic(e->board);
     memcpy(&rec[1], e->name, NAME_LEN);
     for (int i = 0; i < 3; i++) rec[7 + i] = e->score >> (8 * i);
     for (int i = 0; i < 4; i++) rec[10 + i] = e->id >> (8 * i);
@@ -177,7 +237,9 @@ static void encode_epoch(uint8_t *rec) {
 }
 
 static bool decode_record(const uint8_t *rec, score_entry_t *e) {
-    if (!record_ok(rec, RECORD_MAGIC)) return false;
+    const int board = record_board(rec);
+    if (board < 0 || !record_ok(rec, rec[0])) return false;
+    e->board = board;
     memcpy(e->name, &rec[1], NAME_LEN);
     tidy_name(e->name);
     e->score = 0;
@@ -247,21 +309,39 @@ static bool store_entry(score_entry_t *e) {
     return true;
 }
 
-//rewrites the table into one blank sector, then erases the rest; a reset midway leaves both copies
+//records in a compacted table, and the sectors they take
+static int table_records() {
+    return (epoch > 0) + total_scores();
+}
+
+static int table_sectors() {
+    const int records = table_records();
+    return records ? (records + SLOTS_PER_SECTOR - 1) / SLOTS_PER_SECTOR : 1;
+}
+
+//sector is one of the run of count sectors from first, around the ring
+static bool in_run(int sector, int first, int count) {
+    return (sector - first + STORE_SECTORS) % STORE_SECTORS < count;
+}
+
+//rewrites the table into a run of blank sectors, then erases the rest; a reset midway leaves both copies
 static void compact() {
+    const int sectors = table_sectors();
     int target = -1;
     const int start = write_slot >= 0 ? write_slot / SLOTS_PER_SECTOR : 0;
     for (int i = 0; i < STORE_SECTORS && target < 0; i++) {
-        const int sector = (start + i) % STORE_SECTORS;
-        if (sector_blank(sector)) target = sector;
+        const int first = (start + i) % STORE_SECTORS;
+        bool blank = true;
+        for (int s = 0; s < sectors && blank; s++) blank = sector_blank((first + s) % STORE_SECTORS);
+        if (blank) target = first;
     }
     if (target < 0) {
         target = 0;
-        flash_op(STORE_OFFSET, NULL);
+        for (int s = 0; s < sectors; s++) flash_op(STORE_OFFSET + s * FLASH_SECTOR_SIZE, NULL);
     }
 
     const int has_epoch = epoch > 0;
-    const int records = has_epoch + num_high_scores;
+    const int records = table_records();
     uint8_t page[FLASH_PAGE_SIZE];
     for (int i = 0; i < records; i += SLOTS_PER_PAGE) {
         memset(page, 0xFF, sizeof(page));
@@ -270,17 +350,19 @@ static void compact() {
             if (k < 0) {
                 encode_epoch(&page[j * RECORD_SIZE]);
             } else {
-                encode_record(&high_scores[k], &page[j * RECORD_SIZE]);
-                high_scores[k].stored = true;
+                score_entry_t *e = entry_at(k);
+                encode_record(e, &page[j * RECORD_SIZE]);
+                e->stored = true;
             }
         }
-        flash_op(STORE_OFFSET + target * FLASH_SECTOR_SIZE + i * RECORD_SIZE, page);
+        const int slot = (target * SLOTS_PER_SECTOR + i) % TOTAL_SLOTS;  //pages don't cross sectors
+        flash_op(STORE_OFFSET + slot * RECORD_SIZE, page);
     }
 
     for (int sector = 0; sector < STORE_SECTORS; sector++) {
-        if (sector != target && !sector_blank(sector)) flash_op(STORE_OFFSET + sector * FLASH_SECTOR_SIZE, NULL);
+        if (!in_run(sector, target, sectors) && !sector_blank(sector)) flash_op(STORE_OFFSET + sector * FLASH_SECTOR_SIZE, NULL);
     }
-    write_slot = target * SLOTS_PER_SECTOR + records;
+    write_slot = (target * SLOTS_PER_SECTOR + records) % TOTAL_SLOTS;
     needs_compact = false;
 }
 
@@ -288,7 +370,7 @@ void scores_init() {
     extern char __flash_binary_end;
     hard_assert((uintptr_t)&__flash_binary_end - XIP_BASE <= STORE_OFFSET);
 
-    num_high_scores = 0;
+    memset(num_kept, 0, sizeof(num_kept));
     int used_sectors = 0;
     for (int sector = 0; sector < STORE_SECTORS; sector++) {
         bool used = false;
@@ -308,8 +390,14 @@ void scores_init() {
         used_sectors += used;
     }
 
+    //flash can still hold records that were pushed below the shown ones: they're gone from here on
+    for (int b = 0; b < NUM_BOARDS; b++) {
+        if (num_kept[b] > BOARD_MAX) num_kept[b] = BOARD_MAX;
+    }
+    count_shown();
+
     write_slot = find_write_slot();
-    if (used_sectors > 1) compact();
+    if (used_sectors > table_sectors()) compact();
 }
 
 void scores_flush() {
@@ -317,25 +405,28 @@ void scores_flush() {
         compact();
         return;
     }
-    for (int i = 0; i < num_high_scores; i++) {
-        if (!high_scores[i].stored && !store_entry(&high_scores[i])) return;
+    for (int b = 0; b < NUM_BOARDS; b++) {
+        for (int i = 0; i < num_high_scores[b]; i++) {
+            if (!high_scores[b][i].stored && !store_entry(&high_scores[b][i])) return;
+        }
     }
 }
 
-int scores_save(const char name[NAME_LEN], uint32_t score) {
+int scores_save(board_t board, const char name[NAME_LEN], uint32_t value) {
     score_entry_t e;
     memcpy(e.name, name, NAME_LEN);
     tidy_name(e.name);
-    e.score = score > SCORE_MAX ? SCORE_MAX : score;
+    e.score = value > SCORE_MAX ? SCORE_MAX : value;
     e.id = get_rand_32();
+    e.board = board;
     e.stored = false;
 
     const int place = insert_entry(&e);
     if (place < 0) return -1;
-    if (staging) insert_into(staged, &num_staged, &e);
+    if (staging) insert_into(staged, num_staged, &e);
     scores_flush();
     if (num_send_new < (int)count_of(send_new)) send_new[num_send_new++] = e;
-    return place;
+    return place < BOARD_MAX ? place : -1;
 }
 
 static void table_replaced() {
@@ -347,15 +438,19 @@ static void table_replaced() {
     compact();
 }
 
-void scores_remove(int index) {
-    if (index < 0 || index >= num_high_scores) return;
-    memmove(&high_scores[index], &high_scores[index + 1], (num_high_scores - index - 1) * sizeof(score_entry_t));
-    num_high_scores--;
+void scores_remove(board_t board, int index) {
+    if (board < 0 || board >= NUM_BOARDS || index < 0 || index >= num_high_scores[board]) return;
+    score_entry_t *table = high_scores[board];
+    memmove(&table[index], &table[index + 1], (num_kept[board] - index - 1) * sizeof(score_entry_t));
+    num_kept[board]--;
+    count_shown();  //the best one below the shown moves up into them
     table_replaced();
 }
 
-void scores_reset() {
-    num_high_scores = 0;
+void scores_reset(board_t board) {
+    if (board < 0 || board >= NUM_BOARDS) return;
+    num_kept[board] = 0;
+    count_shown();
     table_replaced();
 }
 
@@ -363,7 +458,7 @@ static void encode_entry(const score_entry_t *e, mp_scores_entry_t *out) {
     uint64_t name = 0;
     for (int i = 0; i < NAME_LEN; i++) name = (name << 6) | char_code(e->name[i]);
     out->epoch = epoch;
-    out->name_score = name | (uint64_t)e->score << (6 * NAME_LEN);
+    out->name_score = name | (uint64_t)e->score << (6 * NAME_LEN) | (uint64_t)e->board << (6 * NAME_LEN + 24);
     out->id = e->id;
 }
 
@@ -376,18 +471,22 @@ static bool decode_entry(const mp_scores_entry_t *in, score_entry_t *e) {
         bits >>= 6;
     }
     tidy_name(e->name);
-    e->score = bits;
+    e->score = bits & 0xFFFFFF;
+    e->board = bits >> 24;
     e->id = in->id;
     e->stored = false;
-    return e->score <= SCORE_MAX;
+    return valid_entry(e);
 }
 
-static uint32_t sum_of(const score_entry_t *table, int count) {
+//of the shown ones
+static uint32_t sum_of(score_entry_t tables[][BOARD_KEEP], const int counts[]) {
     uint32_t crc = 0xFFFFFFFF;
     uint8_t rec[RECORD_SIZE];
-    for (int i = 0; i < count; i++) {
-        encode_record(&table[i], rec);
-        crc = crc32_update(crc, rec, RECORD_DATA);
+    for (int b = 0; b < NUM_BOARDS; b++) {
+        for (int i = 0; i < counts[b] && i < BOARD_MAX; i++) {
+            encode_record(&tables[b][i], rec);
+            crc = crc32_update(crc, rec, RECORD_DATA);
+        }
     }
     return ~crc;
 }
@@ -397,12 +496,10 @@ static uint32_t table_sum() {
     return staging ? sum_of(staged, num_staged) : sum_of(high_scores, num_high_scores);
 }
 
-static void send_run(const score_entry_t *entries, int count) {
-    for (int i = 0; i < count; i++) {
-        mp_scores_entry_t entry;
-        encode_entry(&entries[i], &entry);
-        mp_send(MP_SCORES_ENTRY, &entry, sizeof(entry));
-    }
+static void send_entry(const score_entry_t *e) {
+    mp_scores_entry_t entry;
+    encode_entry(e, &entry);
+    mp_send(MP_SCORES_ENTRY, &entry, sizeof(entry));
 }
 
 void scores_tick() {
@@ -419,7 +516,7 @@ void scores_tick() {
 
     //written at the next screen change (scores_flush) or with this console's next save
     for (int i = 0; i < num_got; i++) {
-        if (staging) insert_into(staged, &num_staged, &got[i]);
+        if (staging) insert_into(staged, num_staged, &got[i]);
         else insert_entry(&got[i]);
     }
 
@@ -427,7 +524,7 @@ void scores_tick() {
     if (sum_ready && (int16_t)(sum_epoch - epoch) > 0) {
         epoch = sum_epoch;
         staging = true;
-        num_staged = 0;
+        memset(num_staged, 0, sizeof(num_staged));
         num_send_new = 0;
         send_pos = -1;
         last_summary_ms = to_ms_since_boot(get_absolute_time()) - SUMMARY_MS;  //ask for the table now
@@ -439,8 +536,9 @@ void scores_tick() {
     }
 
     if (staging && (sum_ready || num_got) && sum_of(staged, num_staged) == staging_target) {
-        memcpy(high_scores, staged, num_staged * sizeof(score_entry_t));
-        num_high_scores = num_staged;
+        memcpy(high_scores, staged, sizeof(staged));
+        memcpy(num_kept, num_staged, sizeof(num_staged));
+        count_shown();
         staging = false;
         needs_compact = true;
     }
@@ -455,15 +553,13 @@ void scores_tick() {
     const uint32_t now = to_ms_since_boot(get_absolute_time());
     if (now - last_run_ms >= RUN_MS) {
         if (num_send_new) {
-            send_run(send_new, num_send_new);
+            for (int i = 0; i < num_send_new; i++) send_entry(&send_new[i]);
             num_send_new = 0;
             last_run_ms = now;
         } else if (send_pos >= 0) {
-            int count = num_high_scores - send_pos;
-            if (count > RUN_ENTRIES) count = RUN_ENTRIES;
-            if (count > 0) send_run(&high_scores[send_pos], count);
-            send_pos += RUN_ENTRIES;
-            if (send_pos >= num_high_scores) send_pos = -1;
+            const int total = total_scores();
+            for (int i = 0; i < RUN_ENTRIES && send_pos < total; i++) send_entry(entry_at(send_pos++));
+            if (send_pos >= total) send_pos = -1;
             last_run_ms = now;
         }
     }

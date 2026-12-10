@@ -19,7 +19,8 @@ typedef enum {
     MP_LINES,           //u8 garbage lines sent
     MP_GAME_OVER,       //u8 mp_over_t
     MP_PAUSE,           //u8 paused
-    MP_GAME_OPTS,       //mp_game_opts_t
+    MP_LOBBY,           //mp_lobby_t, repeated while in the multiplayer lobby
+    MP_FINAL,           //u32 blitz score at time up
     MP_MUSIC_SYNC,      //mp_music_sync_t
     MP_MUSIC_WANT,      //u8 song wanted | game flag
     MP_MUSIC_PAUSE,     //u8 paused
@@ -34,14 +35,21 @@ typedef enum {
 } mp_type_t;
 
 typedef enum { mp_ping_hello, mp_ping_sync, mp_ping_game } mp_ping_t;
-typedef enum { mp_over_lost, mp_over_quit } mp_over_t;
+typedef enum { mp_over_lost, mp_over_quit, mp_over_won } mp_over_t;
 //sleep and restart are followed only on the title screen
 typedef enum { mp_power_sleep, mp_power_restart, mp_power_wake } mp_power_t;
+//the host is choosing, or has chosen and waits for a guest
+typedef enum { mp_lobby_guest, mp_lobby_choosing, mp_lobby_ready } mp_lobby_role_t;
 
-typedef struct __attribute__((packed)) {
-    uint8_t start_level;
-    uint8_t level_timer;
-} mp_game_opts_t;
+typedef struct __attribute__((packed)) mp_lobby_s {
+    uint8_t role;
+    uint32_t nonce;  //two consoles entering at once both host: the lower nonce joins instead
+    //the host's choice, once ready
+    uint8_t mode;
+    uint8_t level;
+    uint8_t length;
+    uint8_t timer;
+} mp_lobby_t;
 
 typedef struct __attribute__((packed)) {
     uint32_t pos;    //song sample at the output as the frame starts going out
@@ -65,7 +73,7 @@ typedef struct __attribute__((packed)) {
 
 typedef struct __attribute__((packed)) {
     uint16_t epoch;
-    uint64_t name_score;  //6-bit character codes, first highest, then the score from bit 36
+    uint64_t name_score;  //6-bit character codes, first highest, the score from bit 36, the board from 60
     uint32_t id;
 } mp_scores_entry_t;
 
@@ -74,6 +82,8 @@ extern volatile bool mp_sync_ready;
 extern volatile bool mp_sync_awaiting;
 extern volatile int mp_pause_received;
 extern volatile bool mp_game_conn_received;
+extern volatile bool mp_peer_final_heard;
+extern volatile uint32_t mp_peer_final_score;
 
 //a reply takes ~0.4 ms (two frames plus the UART's receive timeout on each side);
 //this only limits how long "no console found" takes, a found console returns as soon as it replies

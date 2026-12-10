@@ -40,6 +40,8 @@ extern uint8_t matrix[M_HEIGHT][M_WIDTH];
 #define SCORE_MAX 9999999
 extern uint32_t score;
 extern uint32_t level;
+//1 = topped out or lost, -1 = won (multiplayer) or finished (sprint, cheese race, blitz), 2 = quit,
+//3 = restart, 4 = tie (multiplayer blitz)
 extern volatile int game_over;
 extern bool game_paused;
 extern Piece active_piece;
@@ -58,18 +60,15 @@ extern volatile int garbage_queue;
 extern uint32_t game_start_time;
 extern uint32_t game_paused_time;
 
-//option defaults
-#define MP_LEVEL_TIMER_DEF 20  //how long it takes to increase level by 1 in multiplayer
-#define START_LEVEL_DEF 3
-#define FIXED_LEVEL_SYSTEM_DEF true
+#define MAX_LEVEL 15
 
-extern int mp_level_timer, mp_level_timer_effective;
-extern int start_level, start_level_effective;
-extern bool fixed_level_system;
-
-extern int final_time;
+extern uint32_t final_time_ms;
 extern int total_lines_cleared;
+extern int cheese_cleared;  //garbage rows cleared
 extern int total_lines_sent, total_lines_rcvd;
+
+//time played, pauses left out
+uint32_t game_time_ms();
 
 extern volatile bool in_game;
 

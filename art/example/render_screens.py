@@ -64,9 +64,9 @@ def parse_image(name):
 
 background = parse_image("background[64][64][3]")
 title_background = parse_image("title_background[64][64][3]")
-font_widths = [int(v) for v in re.findall(r"\d+", re.search(r"font_widths\[44\] = \{(.*?)\};", src, re.S).group(1))]
+font_widths = [int(v) for v in re.findall(r"\d+", re.search(r"font_widths\[45\] = \{(.*?)\};", src, re.S).group(1))]
 font_mask = []
-for line in block("font_mask[44][5][5]").splitlines():
+for line in block("font_mask[45][5][5]").splitlines():
     line = line.split("//")[0].strip()
     if not line.startswith("{{"):
         continue
@@ -75,7 +75,7 @@ for line in block("font_mask[44][5][5]").splitlines():
         vals = [int(v) for v in g.split(",") if v.strip()]
         rows.append(vals + [0] * (5 - len(vals)))
     font_mask.append(rows + [[0] * 5] * (5 - len(rows)))
-assert len(font_widths) == 44 and len(font_mask) == 44
+assert len(font_widths) == 45 and len(font_mask) == 45
 
 # piece masks from tetris.c
 tsrc = open(f"{REPO}/src/tetris.c", encoding="utf-8").read()
@@ -133,7 +133,7 @@ def char_to_idx(c):
     c = c.upper()
     if "A" <= c <= "Z":
         return 10 + ord(c) - ord("A")
-    return {":": 36, "!": 37, "+": 38, "<": 39, ">": 40, "?": 41, "^": 42, "_": 43, " ": -2}.get(c, -1)
+    return {":": 36, "!": 37, "+": 38, "<": 39, ">": 40, "?": 41, "^": 42, "_": 43, ".": 44, " ": -2}.get(c, -1)
 
 
 def get_text_width(s):

@@ -9,6 +9,7 @@
 #include "input.h"
 #include "scores.h"
 #include "main.h"
+#include "modes.h"
 
 #define MATRIX_OFFSET_X 11  //how many px from left pieces are drawn
 #define MATRIX_OFFSET_Y 18  //how many px from bottom pieces are drawn
@@ -194,6 +195,7 @@ int char_to_idx(char c) {
         if (c == '?') return 41;
         if (c == '^') return 42;  //up arrow
         if (c == '_') return 43;  //down arrow
+        if (c == '.') return 44;
         if (c == ' ') return -2;
         return -1;
 };
@@ -356,23 +358,41 @@ void wait_and_push_frame() {
     display_present();
 }
 
-void render_garbage_queue() {
-    //render extra wall
-    int y_offset = 17;
-    int x_offset = 7;
-    for (int y = y_offset; y < FRAME_HEIGHT; y++) {
-        for (int x = x_offset; x < x_offset + 3; x++) {
-            if (y == y_offset || x == x_offset)
+#define METER_X 7
+#define METER_Y 17
+#define METER_ROWS 40  //lines left: the goals divide this evenly
+
+//the column left of the playfield: incoming garbage, or lines left
+static void draw_meter_wall() {
+    for (int y = METER_Y; y < FRAME_HEIGHT; y++) {
+        for (int x = METER_X; x < METER_X + 3; x++) {
+            if (y == METER_Y || x == METER_X)
                 set_pixel_color(framebuffer[y][x], WALL, false);
         }
     }
+}
+
+void render_garbage_queue() {
+    draw_meter_wall();
 
     //render dark red pieces
     int garbage_drawn = 0;
     int garbage_target = -garbage_queue;
-    for (int y = y_offset + 1; y < FRAME_WIDTH && garbage_drawn < garbage_target; y += 2) {
-        set_block_color(y, x_offset + 1, OOB, false);
+    for (int y = METER_Y + 1; y < FRAME_WIDTH && garbage_drawn < garbage_target; y += 2) {
+        set_block_color(y, METER_X + 1, OOB, false);
         garbage_drawn++;
+    }
+}
+
+//1-pixel rows, each a share of the goal, gone once all its lines are cleared
+static void render_lines_left(int left, int goal) {
+    draw_meter_wall();
+    if (left < 0) left = 0;
+
+    const int rows = (left * METER_ROWS + goal - 1) / goal;
+    for (int i = 0; i < rows; i++) {
+        set_pixel_color(framebuffer[METER_Y + 1 + i][METER_X + 1], S_PIECE, false);
+        set_pixel_color(framebuffer[METER_Y + 1 + i][METER_X + 2], S_PIECE, false);
     }
 }
 
@@ -410,50 +430,79 @@ void render_frame() {
     //render background
     memcpy(framebuffer, background, sizeof(framebuffer));
 
-    render_matrix();
+    //timed modes hide the board while paused, so a pause can't be used to plan
+    const bool hidden = game_paused && mode_info[cur_mode].timed;
 
-    //during generation active_piece only holds the shape about to spawn, not a real position
-    if (cur_phase != GENERATION) {
-        render_piece(ghost_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
-        render_piece(active_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
+    if (!hidden) {
+        render_matrix();
+
+        //during generation active_piece only holds the shape about to spawn, not a real position
+        if (cur_phase != GENERATION) {
+            render_piece(ghost_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
+            render_piece(active_piece, MATRIX_OFFSET_X, MATRIX_OFFSET_Y);
+        }
+
+        render_hold();
+        render_next();
     }
 
-    render_hold();
-    render_next();
+    char line1[32], line2[32];
+    const uint32_t t = game_time_ms();
+    snprintf(line1, sizeof(line1), "%06lu", score);
+    snprintf(line2, sizeof(line2), "Level %02lu", level);
 
-    if (multiplayer) render_garbage_queue();
-
-    char text[32];
-
-    //render score
-    snprintf(text, sizeof(text), "%06lu", score);
-    draw_text(text, 20, 10, 0, false, false, UNSELECTED_TEXT);
-
-    if (multiplayer) {
-    //render time
-        uint32_t cur_time;
-        if (!game_paused) cur_time = (to_ms_since_boot(get_absolute_time()) - game_start_time) / 1000;
-        else cur_time = (game_paused_time - game_start_time) / 1000;
-        snprintf(text, sizeof(text), "%02lu:%02lu", cur_time/60, cur_time%60);
-        draw_text(text, 20, 4, 0, false, false, SELECTED_TEXT);
-    } else {
-        snprintf(text, sizeof(text), "Level %02lu", level);
-        draw_text(text, 20, 4, 0, false, false, SELECTED_TEXT);
+    if (cur_mode == MODE_BATTLE) {
+        render_garbage_queue();
+        snprintf(line2, sizeof(line2), "%02lu:%02lu", t / 60000, t / 1000 % 60);
+    } else if (cur_mode == MODE_SPRINT || cur_mode == MODE_CHEESE) {
+        const int goal = cur_lines;
+        const int done = cur_mode == MODE_SPRINT ? total_lines_cleared : cheese_cleared;
+        render_lines_left(goal - done, goal);
+        format_time_ms(t, line1, sizeof(line1));
+        const int left = done < goal ? goal - done : 0;
+        snprintf(line2, sizeof(line2), left == 1 ? "%d line" : "%d lines", left);
+    } else if (cur_mode == MODE_BLITZ) {
+        const uint32_t secs_left = ((t < BLITZ_MS ? BLITZ_MS - t : 0) + 999) / 1000;
+        snprintf(line2, sizeof(line2), "%lu:%02lu", secs_left / 60, secs_left % 60);
+    } else if (cur_mode == MODE_SURVIVAL) {
+        format_time_ms(t, line1, sizeof(line1));
+        snprintf(line2, sizeof(line2), "%06lu", score);
+    } else if (cur_mode == MODE_ZEN) {
+        snprintf(line2, sizeof(line2), "%02lu:%02lu", t / 60000, t / 1000 % 60);
     }
+
+    draw_text(line1, 20, 10, 0, false, false, UNSELECTED_TEXT);
+    draw_text(line2, 20, 4, 0, false, false, SELECTED_TEXT);
 
     if (game_paused) dim_screen(0.1f);
 }
 
-void render_main_menu(int cur_sel, bool mp_wait) {
+//3x the font size, over the playfield; 0 for none
+void render_countdown(int n) {
+    render_frame();
+    if (n <= 0) return;
+
+    const int idx = char_to_idx('0' + n);
+    const int scale = 3;
+    const int w = font_widths[idx] * scale;
+    const int x0 = MATRIX_OFFSET_X + M_WIDTH - w / 2;
+    const int y0 = MATRIX_OFFSET_Y + 20 - FONT_HEIGHT * scale / 2;
+
+    for (int row = 0; row < FONT_HEIGHT * scale; row++) {
+        for (int col = 0; col < w; col++) {
+            if (font_mask[idx][row / scale][col / scale]) set_pixel_color(framebuffer[y0 + row][x0 + col], SELECTED_TEXT, false);
+        }
+    }
+}
+
+void render_main_menu(int cur_sel) {
     //logo
     memcpy(framebuffer, title_background, sizeof(framebuffer));
 
     draw_text("singleplayer", 32, 25, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("multiplayer", 32, 18, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    if (!mp_wait) draw_text("multiplayer", 32, 18, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
-    else draw_text("multiplayer", 32, 18, 0, false, true, S_PIECE);
-
-    draw_text("high scores", 32, 11, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("leaderboards", 32, 11, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("options", 32, 4, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
@@ -461,7 +510,8 @@ static void draw_hline(int y, int x0, int x1, uint8_t shape_id) {
     for (int x = x0; x <= x1; x++) set_pixel_color(framebuffer[y][x], shape_id, false);
 }
 
-#define SCORES_TOP_Y 53     //first line of the first score shown
+#define SCORES_HEADER_Y 58
+#define SCORES_TOP_Y 46     //first line of the first score shown
 #define SCORES_BOTTOM_Y 5   //lowest line
 #define SCORES_LINE 6
 #define SCORES_GAP (SPACE_WIDTH + 2 * LETTER_SPACING)
@@ -469,13 +519,13 @@ static void draw_hline(int y, int x0, int x1, uint8_t shape_id) {
 #define SCORES_RIGHT 62
 
 typedef struct {
-    char rank[12], name[NAME_LEN + 1], score[12];
+    char rank[12], name[NAME_LEN + 1], score[16];
 } score_texts_t;
 
-static void score_texts(int i, score_texts_t *t) {
+static void score_texts(board_t board, int i, score_texts_t *t) {
     snprintf(t->rank, sizeof(t->rank), "%d", i + 1);
-    name_text(high_scores[i].name, t->name);
-    snprintf(t->score, sizeof(t->score), "%06lu", high_scores[i].score);
+    name_text(high_scores[board][i].name, t->name);
+    format_board_value(board, high_scores[board][i].score, t->score, sizeof(t->score));
 }
 
 static bool score_one_line(const score_texts_t *t) {
@@ -483,16 +533,16 @@ static bool score_one_line(const score_texts_t *t) {
     return w <= SCORES_RIGHT - SCORES_LEFT;
 }
 
-static int score_lines(int i) {
+static int score_lines(board_t board, int i) {
     score_texts_t t;
-    score_texts(i, &t);
+    score_texts(board, i, &t);
     return score_one_line(&t) ? 1 : 2;
 }
 
-int high_scores_fit(int top) {
+int high_scores_fit(board_t board, int top) {
     int y = SCORES_TOP_Y, n = 0;
-    for (int i = top; i < num_high_scores; i++) {
-        const int lines = score_lines(i);
+    for (int i = top; i < num_high_scores[board]; i++) {
+        const int lines = score_lines(board, i);
         if (y - (lines - 1) * SCORES_LINE < SCORES_BOTTOM_Y) break;
         y -= lines * SCORES_LINE + 2;
         n++;
@@ -500,21 +550,28 @@ int high_scores_fit(int top) {
     return n;
 }
 
-//place and name on the left, score on the right: on the same line if it fits, otherwise below
+//the board's name on top, with arrows toward its other line counts;
+//place and name on the left, score on the right: on the same line if it fits, otherwise below.
 //The selected score is all red.
-void render_high_scores(int top, int selected) {
+void render_high_scores(board_t board, int top, int selected, bool prev, bool next) {
     display_clear();
 
-    if (!num_high_scores) {
-        draw_text("no scores yet", 32, 30, 0, false, false, UNSELECTED_TEXT);
+    draw_text(board_info[board].name, 32, SCORES_HEADER_Y, 0, false, false, O_PIECE);
+    if (prev) draw_text("<", 1, SCORES_HEADER_Y, -1, false, false, UNSELECTED_TEXT);
+    if (next) draw_text(">", 63, SCORES_HEADER_Y, 1, false, false, UNSELECTED_TEXT);
+    draw_hline(SCORES_HEADER_Y - 3, 0, FRAME_WIDTH - 1, GHOST);
+
+    const int count = num_high_scores[board];
+    if (!count) {
+        draw_text("no scores yet", 32, 27, 0, false, false, UNSELECTED_TEXT);
         return;
     }
 
-    const int shown = high_scores_fit(top);
+    const int shown = high_scores_fit(board, top);
     int y = SCORES_TOP_Y;
     for (int i = top; i < top + shown; i++) {
         score_texts_t t;
-        score_texts(i, &t);
+        score_texts(board, i, &t);
         const bool sel = i == selected;
         const uint8_t rank_color = sel ? Z_PIECE : I_PIECE;
         const uint8_t name_color = sel ? Z_PIECE : SELECTED_TEXT;
@@ -529,14 +586,15 @@ void render_high_scores(int top, int selected) {
         y -= SCORES_LINE + 2;
     }
 
-    if (top > 0) draw_text("^", 32, 59, 0, false, false, UNSELECTED_TEXT);
-    if (top + shown < num_high_scores) draw_text("_", 32, 1, 0, false, false, UNSELECTED_TEXT);
+    if (top > 0) draw_text("^", 32, SCORES_TOP_Y + 5, 0, false, false, UNSELECTED_TEXT);
+    if (top + shown < count) draw_text("_", 32, 1, 0, false, false, UNSELECTED_TEXT);
 }
 
 #define SLOT_STEP 8   //5 px slots, 3 px apart
 
-//letter slots centered on the screen, with arrows on the one being edited (-1 for none)
-static void draw_letter_slots(const char *chars, int count, int cursor) {
+//letter slots centered on the screen, with arrows on the one being edited (-1 for none).
+//seps: a character drawn in the gap after each slot (space for none), or NULL
+static void draw_letter_slots(const char *chars, int count, int cursor, const char *seps) {
     const int x0 = 32 - (count * SLOT_STEP - 3) / 2;
     char text[2] = {0};
 
@@ -549,6 +607,11 @@ static void draw_letter_slots(const char *chars, int count, int cursor) {
         draw_text(text, x + 2, 34, 0, false, false, color);
         draw_hline(32, x, x + 4, editing ? SELECTED_TEXT : GHOST);
 
+        if (seps && seps[i] != ' ') {
+            text[0] = seps[i];
+            draw_text(text, x + 6, 34, -1, false, false, UNSELECTED_TEXT);
+        }
+
         if (editing) {
             draw_text("^", x + 2, 40, 0, false, false, color);
             draw_text("_", x + 2, 28, 0, false, false, color);
@@ -556,16 +619,13 @@ static void draw_letter_slots(const char *chars, int count, int cursor) {
     }
 }
 
-void render_name_entry(const char name[NAME_LEN], int cursor, int popup_sel, bool rude, uint32_t new_score) {
-    char text[16];
-
+void render_name_entry(const char name[NAME_LEN], int cursor, int popup_sel, bool rude, const char *value) {
     display_clear();
 
     draw_text("enter name", 32, 56, 0, true, false, O_PIECE);
-    snprintf(text, sizeof(text), "%06lu", new_score);
-    draw_text(text, 32, 46, 0, false, false, UNSELECTED_TEXT);
+    draw_text(value, 32, 46, 0, false, false, UNSELECTED_TEXT);
 
-    draw_letter_slots(name, NAME_LEN, popup_sel < 0 ? cursor : -1);
+    draw_letter_slots(name, NAME_LEN, popup_sel < 0 ? cursor : -1, NULL);
 
     if (popup_sel >= 0) {
         draw_text("save", 32, 14, 0, false, popup_sel == 0, popup_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
@@ -573,6 +633,16 @@ void render_name_entry(const char name[NAME_LEN], int cursor, int popup_sel, boo
     } else if (rude) {
         draw_text("how rude", 32, 12, 0, false, false, Z_PIECE);
     }
+}
+
+void render_name_reuse(const char *name, int cur_sel) {
+    display_clear();
+
+    draw_text("save as", 32, 38, 0, false, false, UNSELECTED_TEXT);
+    draw_text(name, 32, 31, 0, false, false, S_PIECE);
+
+    draw_text("yes", 32, 10, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("new name", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 void render_record_confirm(int cur_sel, bool quitting) {
@@ -588,10 +658,10 @@ void render_record_confirm(int cur_sel, bool quitting) {
     draw_text("no", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
-void render_code_entry(const char *title, const char *code, int len, int cursor) {
+void render_code_entry(const char *title, const char *code, int len, int cursor, const char *seps) {
     display_clear();
     draw_text(title, 32, 52, 0, true, false, O_PIECE);
-    draw_letter_slots(code, len, cursor);
+    draw_letter_slots(code, len, cursor, seps);
 }
 
 void render_admin_menu(int cur_sel) {
@@ -602,6 +672,89 @@ void render_admin_menu(int cur_sel) {
     for (int i = 0; i < 4; i++) {
         draw_text(items[i], 32, 31 - 8 * i, 0, false, cur_sel == i, cur_sel == i ? SELECTED_TEXT : UNSELECTED_TEXT);
     }
+}
+
+static void draw_description(char desc[2][24]) {
+    draw_text(desc[0], 32, 57, 0, false, false, UNSELECTED_TEXT);
+    draw_text(desc[1], 32, 50, 0, false, false, UNSELECTED_TEXT);
+    draw_hline(46, 0, FRAME_WIDTH - 1, GHOST);
+}
+
+#define MODE_ROWS 6         //below the description, without arrows
+#define MODE_SCROLL_ROWS 5  //with them
+
+void render_mode_select(char desc[2][24], const char *const names[], int count, int cur_sel) {
+    display_clear();
+    draw_description(desc);
+
+    //when it all fits: the last item (back) at the bottom, the modes centered above it. Else scrolled
+    //between the arrows
+    int first = 0, rows = count, top_y;
+    if (count <= MODE_ROWS) {
+        const int modes = count - 1;
+        top_y = 8 + (38 - (7 * modes - 2)) / 2 + 7 * (modes - 1);
+        draw_text(names[modes], 32, 3, 0, false, cur_sel == modes, cur_sel == modes ? SELECTED_TEXT : UNSELECTED_TEXT);
+        rows = modes;
+    } else {
+        rows = MODE_SCROLL_ROWS;
+        first = cur_sel - rows + 1;
+        if (first < 0) first = 0;
+        top_y = 35;
+        if (first > 0) draw_text("^", 32, 42, 0, false, false, UNSELECTED_TEXT);
+        if (first + rows < count) draw_text("_", 32, 2, 0, false, false, UNSELECTED_TEXT);
+    }
+
+    for (int i = first; i < count && i < first + rows; i++) {
+        draw_text(names[i], 32, top_y - 7 * (i - first), 0, false, cur_sel == i, cur_sel == i ? SELECTED_TEXT : UNSELECTED_TEXT);
+    }
+}
+
+static void draw_option(const char *label, const char *value, int y, bool selected);
+
+void render_mode_options(char desc[2][24], const char *const labels[], const char *const values[], int num_opts, int cur_sel) {
+    display_clear();
+    draw_description(desc);
+    //a label with a line break takes two rows, the value on the second
+    int y = 38;
+    for (int i = 0; i < num_opts; i++) {
+        const char *br = strchr(labels[i], '\n');
+        if (br) {
+            char first[24];
+            snprintf(first, sizeof(first), "%.*s", (int)(br - labels[i]), labels[i]);
+            draw_text(first, 2, y, -1, false, false, I_PIECE);
+            y -= 7;
+        }
+        draw_option(br ? br + 1 : labels[i], values[i], y, cur_sel == i);
+        y -= 7;
+    }
+    draw_text("start", 32, 10, 0, false, cur_sel == num_opts, cur_sel == num_opts ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("back", 32, 3, 0, false, cur_sel == num_opts + 1, cur_sel == num_opts + 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+}
+
+#define LIST_ROWS 7
+
+void render_list(const char *title, const char *const items[], int count, int cur_sel) {
+    display_clear();
+    draw_text(title, 32, 56, 0, true, false, O_PIECE);
+
+    //a scrolling list gives up its last row to the down arrow
+    const int rows = count > LIST_ROWS ? LIST_ROWS - 1 : LIST_ROWS;
+    int first = cur_sel - rows + 1;
+    if (first < 0) first = 0;
+    for (int i = first; i < count && i < first + rows; i++) {
+        draw_text(items[i], 32, 42 - 7 * (i - first), 0, false, cur_sel == i, cur_sel == i ? SELECTED_TEXT : UNSELECTED_TEXT);
+    }
+
+    if (first > 0) draw_text("^", 32, 49, 0, false, false, UNSELECTED_TEXT);
+    if (first + rows < count) draw_text("_", 32, 2, 0, false, false, UNSELECTED_TEXT);
+}
+
+void render_lobby_wait(const char *line1, const char *line2) {
+    display_clear();
+    draw_text("waiting", 32, 52, 0, true, false, O_PIECE);
+    draw_text(line1, 32, 34, 0, false, false, UNSELECTED_TEXT);
+    draw_text(line2, 32, 27, 0, false, false, UNSELECTED_TEXT);
+    draw_text("back", 32, 3, 0, false, true, SELECTED_TEXT);
 }
 
 void render_power_menu(int cur_sel) {
@@ -631,7 +784,7 @@ static void draw_option(const char *label, const char *value, int y, bool select
 }
 
 void render_options_menu(int cur_sel) {
-    //0 - game
+    //0 - input
     //1 - audio
     //2 - display
     //3 - back
@@ -640,39 +793,25 @@ void render_options_menu(int cur_sel) {
 
     draw_text("options", 32, 56, 0, true, false, O_PIECE);
 
-    draw_text("game", 32, 40, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("input", 32, 40, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("audio", 32, 32, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("display", 32, 24, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("back", 32, 9, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
-void render_game_options(int cur_sel) {
+void render_input_options(int cur_sel) {
     //0 - hard drop dir
-    //1 - starting level
-    //2 - goal (variable vs fixed)
-    //3 - mp gravity time
-    //4 - back
-    //5 - reset
-
-    char text[32];
+    //1 - back
+    //2 - reset
 
     display_clear();
 
-    draw_text("game", 32, 56, 0, true, false, O_PIECE);
+    draw_text("input", 32, 56, 0, true, false, O_PIECE);
 
     draw_option("hard drop:", hard_drop_dir ? "up" : "dwn", 46, cur_sel == 0);
 
-    snprintf(text, sizeof(text), "%02d", start_level);
-    draw_option("start level:", text, 39, cur_sel == 1);
-
-    draw_option("goal:", fixed_level_system ? "fixed" : "variable", 32, cur_sel == 2);
-
-    if (mp_level_timer > 0 && mp_level_timer < 41) snprintf(text, sizeof(text), "%02d", mp_level_timer);
-    else strcpy(text, "off");
-    draw_option("grav time:", text, 25, cur_sel == 3);
-
-    draw_text("back", 32, 9, 0, false, cur_sel == 4, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
-    draw_text("reset", 32, 2, 0, false, cur_sel == 5, cur_sel == 5 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("back", 32, 9, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("reset", 32, 2, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 static void volume_text(char *text, size_t size, int volume) {
@@ -836,7 +975,10 @@ void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp, int place, bo
     display_clear();
 
     int col = Z_PIECE;
-    if (game_was_mp && game_over == -1) {
+    if (game_was_mp && game_over == 4) {
+        col = O_PIECE;
+        strcpy(text, "you tied!");
+    } else if (game_was_mp && game_over == -1) {
         col = S_PIECE;
         strcpy(text, "you win!");
     } else if (game_was_mp) {
@@ -844,6 +986,9 @@ void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp, int place, bo
     } else if (place == 0) {
         col = S_PIECE;
         strcpy(text, "new record");
+    } else if (game_over == -1) {
+        col = S_PIECE;
+        strcpy(text, cur_mode == MODE_BLITZ ? "time up!" : "finished!");
     } else {
         strcpy(text, "game over");
     }
@@ -859,30 +1004,34 @@ void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp, int place, bo
     const int stat_y = has_place ? 40 : 41;
     const int stat_step = has_place ? 6 : 7;
 
-    draw_text("score:", 5, stat_y, -1, false, false, I_PIECE);
-    snprintf(text, sizeof(text), "%06lu", score);
-    draw_text(text, 59, stat_y, 1, false, false, UNSELECTED_TEXT);
+    //label, value: four rows
+    char labels[4][16], values[4][16];
+    const bool timed = cur_mode == MODE_SPRINT || cur_mode == MODE_CHEESE || cur_mode == MODE_SURVIVAL;
 
-    draw_text("time:", 5, stat_y - stat_step, -1, false, false, I_PIECE);
-    snprintf(text, sizeof(text), "%02d:%02d", final_time/60, final_time%60);
-    draw_text(text, 59, stat_y - stat_step, 1, false, false, UNSELECTED_TEXT);
+    strcpy(labels[0], "score:");
+    snprintf(values[0], sizeof(values[0]), "%06lu", score);
+    strcpy(labels[1], "time:");
+    if (timed) format_time_ms(final_time_ms, values[1], sizeof(values[1]));
+    else snprintf(values[1], sizeof(values[1]), "%02lu:%02lu", final_time_ms / 60000, final_time_ms / 1000 % 60);
 
-    if (game_was_mp) {
-        draw_text("lines sent:", 5, 27, -1, false, false, I_PIECE);
-        snprintf(text, sizeof(text), "%02d", total_lines_sent);
-        draw_text(text, 59, 27, 1, false, false, UNSELECTED_TEXT);
-
-        draw_text("lines rcvd:", 5, 20, -1, false, false, I_PIECE);
-        snprintf(text, sizeof(text), "%02d", total_lines_rcvd);
-        draw_text(text, 59, 20, 1, false, false, UNSELECTED_TEXT);
+    if (cur_mode == MODE_BATTLE) {
+        strcpy(labels[2], "lines sent:");
+        snprintf(values[2], sizeof(values[2]), "%02d", total_lines_sent);
+        strcpy(labels[3], "lines rcvd:");
+        snprintf(values[3], sizeof(values[3]), "%02d", total_lines_rcvd);
     } else {
-        draw_text("lines:", 5, stat_y - 2 * stat_step, -1, false, false, I_PIECE);
-        snprintf(text, sizeof(text), "%02d", total_lines_cleared);
-        draw_text(text, 59, stat_y - 2 * stat_step, 1, false, false, UNSELECTED_TEXT);
+        strcpy(labels[2], cur_mode == MODE_CHEESE ? "rows:" : "lines:");
+        snprintf(values[2], sizeof(values[2]), "%02d", cur_mode == MODE_CHEESE ? cheese_cleared : total_lines_cleared);
+        strcpy(labels[3], mode_levels_up(cur_mode) ? "level:" : "gravity:");
+        snprintf(values[3], sizeof(values[3]), "%02lu", level);
+    }
 
-        draw_text("level:", 5, stat_y - 3 * stat_step, -1, false, false, I_PIECE);
-        snprintf(text, sizeof(text), "%02lu", level);
-        draw_text(text, 59, stat_y - 3 * stat_step, 1, false, false, UNSELECTED_TEXT);
+    //the time first where it's what counts
+    const int order[4] = {timed ? 1 : 0, timed ? 0 : 1, 2, 3};
+    for (int i = 0; i < 4; i++) {
+        const int y = stat_y - i * stat_step;
+        draw_text(labels[order[i]], 5, y, -1, false, false, I_PIECE);
+        draw_text(values[order[i]], 59, y, 1, false, false, UNSELECTED_TEXT);
     }
 
     if (game_was_mp) {
@@ -900,10 +1049,15 @@ void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp, int place, bo
     }
 }
 
-void render_pause(int cur_sel) {
+void render_pause(int cur_sel, bool can_restart) {
+    static const char *const items[] = {"resume", "restart", "quit game"};
+
     draw_text("paused", 32, 50, 0, true, false, S_PIECE);
-    draw_text("resume", 32, 30, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
-    draw_text("quit game", 32, 22, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    for (int i = 0, row = 0; i < 3; i++) {
+        if (i == 1 && !can_restart) continue;
+        draw_text(items[i], 32, 30 - 8 * row, 0, false, cur_sel == row, cur_sel == row ? SELECTED_TEXT : UNSELECTED_TEXT);
+        row++;
+    }
 }
 
 void render_disconnected() {
