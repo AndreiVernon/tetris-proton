@@ -439,6 +439,10 @@ bool rotate(bool cw) {
     return true;
 }
 
+static void add_score(uint32_t points) {
+    score = score + points > SCORE_MAX ? SCORE_MAX : score + points;
+}
+
 bool is_touching_surface() {
     active_piece.y--;
     bool temp = is_colliding(false);
@@ -461,7 +465,7 @@ void hard_drop(bool ghost) {
     if (!ghost) {
         int score_add = 2 * (temp - piece_sel->y);
         if (score_add > 0) {
-            score += score_add;
+            add_score(score_add);
             active_piece_last_action_was_rotate = false;
         }
     }
@@ -741,7 +745,7 @@ void update_falling() {
         int dropped = drop_piece(steps > M_HEIGHT ? M_HEIGHT : (int)steps);
 
         if (soft_drop_active && dropped > 0) {
-            score += dropped;
+            add_score(dropped);
             play_audio(SOFT_DROP_SFX, true);
         }
     }
@@ -1011,7 +1015,7 @@ void update_clear() {
             //send combo lines to opponent
             if (multiplayer) lines_to_send += combo_counter;
             //add combo score: small bonus per combo (tunable)
-            score += 50 * level * combo_counter;
+            add_score(50 * level * combo_counter);
         }
     } else {
         //reset combo streak on no line clear
@@ -1067,7 +1071,7 @@ void update_clear() {
     }
 
     //apply calculated score and send garbage if multiplayer
-    score += base_score;
+    add_score(base_score);
 
     if (multiplayer && lines_to_send > 0) send_garbage(lines_to_send);
 

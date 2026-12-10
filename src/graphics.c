@@ -7,6 +7,8 @@
 #include "display.h"
 #include "assets.h"
 #include "input.h"
+#include "scores.h"
+#include "main.h"
 
 #define MATRIX_OFFSET_X 11  //how many px from left pieces are drawn
 #define MATRIX_OFFSET_Y 18  //how many px from bottom pieces are drawn
@@ -189,6 +191,9 @@ int char_to_idx(char c) {
         if (c == '+') return 38;
         if (c == '<') return 39;
         if (c == '>') return 40;
+        if (c == '?') return 41;
+        if (c == '^') return 42;  //up arrow
+        if (c == '_') return 43;  //down arrow
         if (c == ' ') return -2;
         return -1;
 };
@@ -343,6 +348,8 @@ static void render_fps() {
 #endif
 
 void wait_and_push_frame() {
+    scores_tick();
+    display_settings_tick();
 #if SHOW_FPS
     render_fps();
 #endif
@@ -441,12 +448,98 @@ void render_main_menu(int cur_sel, bool mp_wait) {
     //logo
     memcpy(framebuffer, title_background, sizeof(framebuffer));
 
-    draw_text("singleplayer", 32, 23, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("singleplayer", 32, 25, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
 
-    if (!mp_wait) draw_text("multiplayer", 32, 15, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
-    else draw_text("multiplayer", 32, 15, 0, false, true, Z_PIECE);
+    if (!mp_wait) draw_text("multiplayer", 32, 18, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    else draw_text("multiplayer", 32, 18, 0, false, true, S_PIECE);
 
-    draw_text("options", 32, 7, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("high scores", 32, 11, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("options", 32, 4, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
+}
+
+static void draw_hline(int y, int x0, int x1, uint8_t shape_id) {
+    for (int x = x0; x <= x1; x++) set_pixel_color(framebuffer[y][x], shape_id, false);
+}
+
+//two lines per score: the name, then its place and the score
+void render_high_scores(int top) {
+    char text[16];
+
+    display_clear();
+
+    if (!num_high_scores) {
+        draw_text("no scores yet", 32, 30, 0, false, false, UNSELECTED_TEXT);
+        return;
+    }
+
+    for (int i = 0; i < HIGH_SCORES_SHOWN && top + i < num_high_scores; i++) {
+        const score_entry_t *e = &high_scores[top + i];
+        const int name_y = 53 - 14 * i;
+        const int score_y = name_y - 6;
+
+        memcpy(text, e->name, NAME_LEN);
+        text[NAME_LEN] = '\0';
+        draw_text(text, 2, name_y, -1, false, false, SELECTED_TEXT);
+
+        snprintf(text, sizeof(text), "%d", top + i + 1);
+        draw_text(text, 2, score_y, -1, false, false, I_PIECE);
+        snprintf(text, sizeof(text), "%06lu", e->score);
+        draw_text(text, 62, score_y, 1, false, false, UNSELECTED_TEXT);
+
+        if (i < HIGH_SCORES_SHOWN - 1 && top + i + 1 < num_high_scores) draw_hline(score_y - 2, 0, FRAME_WIDTH - 1, GHOST);
+    }
+
+    if (top > 0) draw_text("^", 32, 59, 0, false, false, UNSELECTED_TEXT);
+    if (top + HIGH_SCORES_SHOWN < num_high_scores) draw_text("_", 32, 1, 0, false, false, UNSELECTED_TEXT);
+}
+
+#define NAME_X 10     //left edge of the first letter slot
+#define NAME_STEP 8   //5 px slots, 3 px apart
+
+void render_name_entry(const char name[NAME_LEN], int cursor, int popup_sel, bool rude, uint32_t new_score) {
+    char text[16];
+
+    display_clear();
+
+    draw_text("enter name", 32, 56, 0, true, false, O_PIECE);
+    snprintf(text, sizeof(text), "%06lu", new_score);
+    draw_text(text, 32, 46, 0, false, false, UNSELECTED_TEXT);
+
+    for (int i = 0; i < NAME_LEN; i++) {
+        const int x = NAME_X + i * NAME_STEP;
+        const bool editing = i == cursor && popup_sel < 0;
+        const uint8_t color = editing ? SELECTED_TEXT : UNSELECTED_TEXT;
+
+        text[0] = name[i];
+        text[1] = '\0';
+        draw_text(text, x + 2, 34, 0, false, false, color);
+        draw_hline(32, x, x + 4, editing ? SELECTED_TEXT : GHOST);
+
+        if (editing) {
+            draw_text("^", x + 2, 40, 0, false, false, color);
+            draw_text("_", x + 2, 28, 0, false, false, color);
+        }
+    }
+
+    if (popup_sel >= 0) {
+        draw_text("save", 32, 14, 0, false, popup_sel == 0, popup_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+        draw_text("cancel", 32, 7, 0, false, popup_sel == 1, popup_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    } else if (rude) {
+        draw_text("how rude", 32, 12, 0, false, false, Z_PIECE);
+    }
+}
+
+void render_record_confirm(int cur_sel, bool quitting) {
+    display_clear();
+
+    draw_text("you got", 32, 52, 0, false, false, UNSELECTED_TEXT);
+    draw_text("1st place!", 32, 45, 0, false, false, S_PIECE);
+
+    draw_text(quitting ? "quit to title" : "play again", 32, 31, 0, false, false, I_PIECE);
+    draw_text("anyway?", 32, 24, 0, false, false, I_PIECE);
+
+    draw_text("yes", 32, 10, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("no", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 static void draw_option(const char *label, const char *value, int y, bool selected) {
@@ -645,37 +738,54 @@ void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz
     draw_text("reset", 32, 2, 0, false, cur_sel == 4, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
-void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp) {
-    //0 - song
-    //1 - starting level
-    //2 - goal (variable vs fixed)
-    //3 - mp gravity time
-    //4 - back
+static const char *ordinal_suffix(int n) {
+    if (n % 100 >= 11 && n % 100 <= 13) return "th";
+    switch (n % 10) {
+        case 1: return "st";
+        case 2: return "nd";
+        case 3: return "rd";
+        default: return "th";
+    }
+}
 
+//place: 0-based place in the high scores, -1 if none. With one, the place and a save option take two
+//more rows, so everything is packed closer.
+void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp, int place, bool saved) {
     char text[32];
 
     display_clear();
 
     int col = Z_PIECE;
-    if (!game_was_mp) {
-        strcpy(text, "game over");
-    } else if (game_over == -1) {
+    if (game_was_mp && game_over == -1) {
         col = S_PIECE;
         strcpy(text, "you win!");
-    } else {
+    } else if (game_was_mp) {
         strcpy(text, "you lose!");
+    } else if (place == 0) {
+        col = S_PIECE;
+        strcpy(text, "new record");
+    } else {
+        strcpy(text, "game over");
     }
-    
+
     draw_text(text, 32, 56, 0, true, false, col);
 
+    const bool has_place = place >= 0;
+    if (has_place) {
+        snprintf(text, sizeof(text), "%d%s place", place + 1, ordinal_suffix(place + 1));
+        draw_text(text, 32, 47, 0, false, false, O_PIECE);
+    }
 
-    draw_text("score:", 5, 41, -1, false, false, I_PIECE);
+    const int stat_y = has_place ? 40 : 41;
+    const int stat_step = has_place ? 6 : 7;
+
+    draw_text("score:", 5, stat_y, -1, false, false, I_PIECE);
     snprintf(text, sizeof(text), "%06lu", score);
-    draw_text(text, 59, 41, 1, false, false, UNSELECTED_TEXT);
+    draw_text(text, 59, stat_y, 1, false, false, UNSELECTED_TEXT);
 
-    draw_text("time:", 5, 34, -1, false, false, I_PIECE);
+    draw_text("time:", 5, stat_y - stat_step, -1, false, false, I_PIECE);
     snprintf(text, sizeof(text), "%02d:%02d", final_time/60, final_time%60);
-    draw_text(text, 59, 34, 1, false, false, UNSELECTED_TEXT);
+    draw_text(text, 59, stat_y - stat_step, 1, false, false, UNSELECTED_TEXT);
 
     if (game_was_mp) {
         draw_text("lines sent:", 5, 27, -1, false, false, I_PIECE);
@@ -686,22 +796,28 @@ void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp) {
         snprintf(text, sizeof(text), "%02d", total_lines_rcvd);
         draw_text(text, 59, 20, 1, false, false, UNSELECTED_TEXT);
     } else {
-        draw_text("lines:", 5, 27, -1, false, false, I_PIECE);
+        draw_text("lines:", 5, stat_y - 2 * stat_step, -1, false, false, I_PIECE);
         snprintf(text, sizeof(text), "%02d", total_lines_cleared);
-        draw_text(text, 59, 27, 1, false, false, UNSELECTED_TEXT);
+        draw_text(text, 59, stat_y - 2 * stat_step, 1, false, false, UNSELECTED_TEXT);
 
-        draw_text("level:", 5, 20, -1, false, false, I_PIECE);
+        draw_text("level:", 5, stat_y - 3 * stat_step, -1, false, false, I_PIECE);
         snprintf(text, sizeof(text), "%02lu", level);
-        draw_text(text, 59, 20, 1, false, false, UNSELECTED_TEXT);
+        draw_text(text, 59, stat_y - 3 * stat_step, 1, false, false, UNSELECTED_TEXT);
     }
 
     if (game_was_mp) {
         if (!mp_wait) draw_text("rematch", 32, 10, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
-        else draw_text("rematch", 32, 10, 0, false, true, Z_PIECE);
+        else draw_text("rematch", 32, 10, 0, false, true, S_PIECE);
+        draw_text("quit to title", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    } else if (has_place) {
+        draw_text("play again", 32, 15, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+        if (saved) draw_text("score saved", 32, 9, 0, false, false, S_PIECE);
+        else draw_text("save score", 32, 9, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
+        draw_text("quit to title", 32, 3, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
     } else {
         draw_text("play again", 32, 10, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+        draw_text("quit to title", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
     }
-    draw_text("quit to title", 32, 3, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 void render_pause(int cur_sel) {

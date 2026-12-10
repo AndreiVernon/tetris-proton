@@ -4,6 +4,7 @@
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "hardware/sync.h"
+#include "pico/multicore.h"
 #include <string.h>
 #include <math.h>
 #include "hub75.pio.h"
@@ -414,6 +415,9 @@ void pio_init() {
 //table and plane count it was encoded for. The control stream finishes about a row-plane before the
 //data stream and its FIFO still holds more than that, so waiting for the data stream doesn't starve it.
 void __not_in_flash_func(pio_loop)() {
+    //lets core 0 pause this core while it writes flash (high scores)
+    multicore_lockout_victim_init();
+
     while (true) {
         if (dma_channel_is_busy(dma_ctrl) || dma_channel_is_busy(dma_data)) continue;
 

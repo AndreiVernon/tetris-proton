@@ -37,6 +37,7 @@ typedef enum {
 } GamePhase;
 
 extern uint8_t matrix[M_HEIGHT][M_WIDTH];
+#define SCORE_MAX 9999999
 extern uint32_t score;
 extern uint32_t level;
 extern volatile int game_over;

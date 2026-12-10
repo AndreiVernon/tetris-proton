@@ -46,6 +46,8 @@ void play_audio(int id, int is_sfx);
 
 //call after changing song_choice, song_volume or sfx_volume
 void audio_settings_changed();
+//call after changing a display setting; sends every synced setting to the other console
+void settings_changed();
 void reset_audio_settings();
 
 //called from the UART interrupt

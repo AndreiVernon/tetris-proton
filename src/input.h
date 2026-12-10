@@ -14,9 +14,10 @@ typedef struct {
     bool hold, pause;
 
     bool up, down, left_edge, right_edge, a, b, select, start; //for menus
+    bool up_repeat, down_repeat;  //on the press, then repeating while held
 } InputState;
 
-#define HARD_DROP_DIR_DEF 0  //0 = down, 1 = up
+#define HARD_DROP_DIR_DEF 1  //0 = down, 1 = up
 extern bool hard_drop_dir;
 
 extern RawInputState raw_inputs;

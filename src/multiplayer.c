@@ -9,11 +9,10 @@
 #include "main.h"
 #include "board.h"
 #include "sound.h"
+#include "scores.h"
 
 #define UART_INST uart0
 #define UART_IRQ UART_IRQ_NUM(UART_INST)
-
-#define DEFAULT_BAUD 115200
 
 static volatile bool awaiting_ping_pong = false;
 static volatile bool received_pong = false;
@@ -45,6 +44,11 @@ bool mp_send_msg_packed(mp_msg_t msg, uint8_t arg) {
 	uint8_t code = msg & 0x0F;
 	uint8_t b = ((arg & 0x0F) << 4) | code;
 	return mp_send_byte(b);
+}
+
+void mp_send_bulk(mp_msg_t msg, uint8_t arg) {
+	while (!(uart_get_hw(UART_INST)->fr & UART_UARTFR_TXFE_BITS)) tight_loop_contents();
+	uart_get_hw(UART_INST)->dr = ((arg & 0x0F) << 4) | (msg & 0x0F);
 }
 
 //blocking drain of UART RX (useful during startup to clear noise)
@@ -144,12 +148,15 @@ static void mp_on_uart_irq() {
 				sound_peer_now(arg);
 				break;
 
-			case mp_msg_music_off:
-				sound_peer_off();
+			case mp_msg_ctrl:
+				if (arg == mp_ctrl_music_off) sound_peer_off();
+				if (arg == mp_ctrl_music_playing) sound_peer_pause(false);
+				if (arg == mp_ctrl_music_paused) sound_peer_pause(true);
+				if (arg == mp_ctrl_scores_summary || arg == mp_ctrl_scores_run) scores_peer_ctrl(arg);
 				break;
 
-			case mp_msg_music_pause:
-				sound_peer_pause(arg);
+			case mp_msg_scores:
+				scores_peer_nibble(arg);
 				break;
 
 			case mp_msg_settings:
@@ -167,7 +174,7 @@ static void mp_on_uart_irq() {
 }
 
 void mp_uart_init() {
-	uart_init(UART_INST, DEFAULT_BAUD);
+	uart_init(UART_INST, MP_BAUD);
 	//UART_FUNCSEL_NUM: pins 30/31 and 16/17 use the RP2350's alternate UART function
 	gpio_set_function(board.uart_tx, UART_FUNCSEL_NUM(UART_INST, board.uart_tx));
 	gpio_set_function(board.uart_rx, UART_FUNCSEL_NUM(UART_INST, board.uart_rx));

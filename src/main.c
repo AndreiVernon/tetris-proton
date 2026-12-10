@@ -1,3 +1,4 @@
+#include <string.h>
 #include "pico/multicore.h"
 #include "main.h"
 #include "display.h"
@@ -7,6 +8,7 @@
 #include "sound.h"
 #include "multiplayer.h"
 #include "board.h"
+#include "scores.h"
 
 screen_t cur_screen;
 
@@ -19,7 +21,7 @@ void main_menu_loop() {
     mp_drain_rx();
 
     int cur_sel = 0;
-    int NUM_OPTS = 3;
+    int NUM_OPTS = 4;
 
     render_main_menu(cur_sel, false);
 
@@ -98,10 +100,52 @@ void main_menu_loop() {
 
     if (cur_sel == 2) {
         play_audio(SELECT_OPTION_SFX, true);
+        cur_screen = high_scores_screen;
+    }
+
+    if (cur_sel == 3) {
+        play_audio(SELECT_OPTION_SFX, true);
         cur_screen = options_screen;
     }
 
-    if (cur_screen != options_screen) play_audio(SILENCE_SONG, false);
+    if (cur_screen != options_screen && cur_screen != high_scores_screen) play_audio(SILENCE_SONG, false);
+}
+
+void high_scores_loop() {
+    int top = 0;
+
+    render_high_scores(top);
+    fade(250, 1);
+
+    play_audio(TITLE_SONG, false);
+
+    while (1) {
+        get_inputs();
+
+        //the table can change while it's shown (scores from the other console)
+        const int max_top = num_high_scores > HIGH_SCORES_SHOWN ? num_high_scores - HIGH_SCORES_SHOWN : 0;
+        if (top > max_top) top = max_top;
+
+        if (cur_inputs.up_repeat && top > 0) {
+            top--;
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (cur_inputs.down_repeat && top < max_top) {
+            top++;
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (cur_inputs.b) {
+            play_audio(SELECT_OPTION_SFX, true);
+            break;
+        }
+
+        render_high_scores(top);
+        wait_and_push_frame();
+    }
+
+    cur_screen = title_screen;
 }
 
 
@@ -145,6 +189,42 @@ static void apply_display_settings() {
     display_configure(brightness_value(), refresh_setting, bit_depth);
 }
 
+//from the other console, applied by the main loop; -1 = none
+static volatile int32_t peer_display = -1;
+
+uint32_t display_settings_packed() {
+    uint32_t refresh = 0;
+    for (int i = 0; i < REFRESH_RATES; i++) {
+        if (refresh_rates[i] == refresh_setting) refresh = i + 1;
+    }
+    return (brightness_level << 8) | (refresh << 4) | (bit_depth - BIT_DEPTH_MIN);
+}
+
+void display_settings_peer(uint32_t packed) {
+    peer_display = packed;
+}
+
+void display_settings_tick() {
+    const int32_t packed = peer_display;
+    if (packed < 0) return;
+    peer_display = -1;
+
+    const int level = (packed >> 8) & 0xF;
+    const int refresh = (packed >> 4) & 0xF;
+    const int bits = (packed & 0xF) + BIT_DEPTH_MIN;
+    if (level >= BRIGHTNESS_LEVELS || refresh > REFRESH_RATES || bits > DISPLAY_MAX_BITS) return;
+
+    brightness_level = level;
+    refresh_setting = refresh ? refresh_rates[refresh - 1] : 0;
+    bit_depth = bits;
+    apply_display_settings();
+}
+
+static void display_settings_changed() {
+    peer_display = -1;
+    settings_changed();
+}
+
 static void reset_display_options() {
     brightness_level = BRIGHTNESS_LEVEL_DEF;
     refresh_setting = 0;
@@ -152,6 +232,7 @@ static void reset_display_options() {
     // test_speed = TEST_SPEED_DEF;
     // display_reset_min_pulse();
     apply_display_settings();
+    display_settings_changed();
 }
 
 static void move_selection(int *cur_sel, int num_opts) {
@@ -178,6 +259,7 @@ static bool display_options_input(int *cur_sel) {
         } else {
             brightness_level = next;
             apply_display_settings();
+            display_settings_changed();
             play_audio(MOVE_SFX, true);
         }
     }
@@ -211,6 +293,7 @@ static bool display_options_input(int *cur_sel) {
         } else {
             refresh_setting = next;
             display_configure(brightness_value(), refresh_setting, bit_depth);
+            display_settings_changed();
             play_audio(MOVE_SFX, true);
         }
     }
@@ -222,6 +305,7 @@ static bool display_options_input(int *cur_sel) {
         } else {
             bit_depth = next;
             apply_display_settings();
+            display_settings_changed();
             play_audio(MOVE_SFX, true);
         }
     }
@@ -439,24 +523,106 @@ void options_loop() {
 
     cur_screen = title_screen;
 }
+static bool name_is_blank(const char name[NAME_LEN]) {
+    for (int i = 0; i < NAME_LEN; i++) {
+        if (name[i] != ' ') return false;
+    }
+    return true;
+}
+
+//true once the score is saved, false if backed out of the first letter
+static bool name_entry_loop(uint32_t new_score, int *saved_place) {
+    char name[NAME_LEN];
+    memset(name, ' ', NAME_LEN);
+    int cursor = 0;
+    int popup_sel = -1;  //-1 while editing, 0 - save, 1 - cancel
+    bool rude = false;
+
+    while (1) {
+        get_inputs();
+
+        if (popup_sel >= 0) {
+            if (cur_inputs.up || cur_inputs.down) {
+                popup_sel = !popup_sel;
+                play_audio(SWITCH_OPTION_SFX, true);
+            }
+
+            if (cur_inputs.b || (popup_sel == 1 && (cur_inputs.a || cur_inputs.start))) {
+                popup_sel = -1;
+                play_audio(SELECT_OPTION_SFX, true);
+            } else if (cur_inputs.a || cur_inputs.start) {
+                if (name_is_blank(name) || name_is_rude(name)) {
+                    rude = !name_is_blank(name);
+                    popup_sel = -1;
+                    play_audio(PIECE_LOCK_SFX, true);
+                } else {
+                    *saved_place = scores_save(name, new_score);
+                    play_audio(SELECT_OPTION_SFX, true);
+                    return true;
+                }
+            }
+        } else {
+            if (cur_inputs.up_repeat || cur_inputs.down_repeat) {
+                name[cursor] = name_char_step(name[cursor], cur_inputs.up_repeat ? 1 : -1);
+                rude = false;
+                play_audio(SWITCH_OPTION_SFX, true);
+            }
+
+            if (cur_inputs.a || cur_inputs.start) {
+                if (cursor < NAME_LEN - 1) cursor++;
+                else popup_sel = 0;
+                play_audio(MOVE_SFX, true);
+            } else if (cur_inputs.b) {
+                play_audio(MOVE_SFX, true);
+                if (cursor == 0) return false;
+                cursor--;
+            }
+        }
+
+        render_name_entry(name, cursor, popup_sel, rude, new_score);
+        wait_and_push_frame();
+    }
+}
+
+//leaving a new record unsaved; true if the player confirms
+static bool record_confirm_loop(bool quitting) {
+    int cur_sel = 1;
+
+    while (1) {
+        get_inputs();
+        move_selection(&cur_sel, 2);
+
+        if (cur_inputs.b) {
+            play_audio(SELECT_OPTION_SFX, true);
+            return false;
+        }
+
+        if (cur_inputs.a || cur_inputs.start) {
+            play_audio(SELECT_OPTION_SFX, true);
+            return cur_sel == 0;
+        }
+
+        render_record_confirm(cur_sel, quitting);
+        wait_and_push_frame();
+    }
+}
+
 void game_over_loop() {
     int cur_sel = 0;
-    int NUM_OPTS = 2;
+    bool quit = false;
 
     bool game_was_mp = multiplayer;
     multiplayer = false;
 
-    uint32_t gameover_start_time = to_ms_since_boot(get_absolute_time());;
+    uint32_t gameover_start_time = to_ms_since_boot(get_absolute_time());
 
-    //sp
-    //0 retry
-    //1 quit
+    //sp: 0 - play again, 1 - save score (only with a place), last - quit
+    //mp: 0 - rematch, 1 - quit
+    bool saved = false;
+    int saved_place = -1;
+    int place = game_was_mp ? -1 : scores_place(score);
 
-    //mp
-    //0 rematch
-    //1 quit
-    
-    render_game_over(cur_sel, false, game_was_mp);
+    render_game_over(cur_sel, false, game_was_mp, place, saved);
     fade(250, 1);
 
     play_audio(ENDING_SONG, false);
@@ -465,40 +631,55 @@ void game_over_loop() {
         game_over_loop_start:
         get_inputs();
 
-        if (((to_ms_since_boot(get_absolute_time()) - gameover_start_time) / 1000) > 20) {
-            cur_sel = 1;
+        //scores from the other console can move this one's place
+        place = saved ? saved_place : game_was_mp ? -1 : scores_place(score);
+        const int num_opts = place >= 0 ? 3 : 2;
+        const bool unsaved_record = place == 0 && !saved;
+        if (cur_sel >= num_opts) cur_sel = num_opts - 1;
+
+        //an unsaved new record never times out
+        if (!unsaved_record && to_ms_since_boot(get_absolute_time()) - gameover_start_time > 60000) {
+            quit = true;
             break;
         }
 
-        if (cur_inputs.up) {
-            cur_sel = (cur_sel - 1 + NUM_OPTS) % NUM_OPTS;
+        if (cur_inputs.up || cur_inputs.down) {
+            do {
+                cur_sel = (cur_sel + (cur_inputs.up ? num_opts - 1 : 1)) % num_opts;
+            } while (saved && num_opts == 3 && cur_sel == 1);
             play_audio(SWITCH_OPTION_SFX, true);
         }
 
-        if (cur_inputs.down) {
-            cur_sel = (cur_sel + 1 + NUM_OPTS) % NUM_OPTS;
-            play_audio(SWITCH_OPTION_SFX, true);
-        }
+        quit = cur_sel == num_opts - 1;
 
         if (cur_inputs.a || cur_inputs.start) {
-            break;
+            if (num_opts == 3 && cur_sel == 1) {
+                play_audio(SELECT_OPTION_SFX, true);
+                saved = name_entry_loop(score, &saved_place);
+                gameover_start_time = to_ms_since_boot(get_absolute_time());
+            } else if (!unsaved_record) {
+                break;
+            } else {
+                play_audio(SELECT_OPTION_SFX, true);
+                if (record_confirm_loop(quit)) break;
+            }
         }
 
-        render_game_over(cur_sel, false, game_was_mp);
+        render_game_over(cur_sel, false, game_was_mp, place, saved);
         wait_and_push_frame();
     }
 
-    if (cur_sel == 1) {
+    if (quit) {
         cur_screen = title_screen;
         play_audio(SELECT_OPTION_SFX, true);
     }
 
-    if (!game_was_mp && cur_sel == 0) {
+    if (!game_was_mp && !quit) {
         cur_screen = game_screen;
         play_audio(SELECT_OPTION_SFX, true);
     }
 
-    if (game_was_mp && cur_sel == 0) {
+    if (game_was_mp && !quit) {
         mp_drain_rx();
 
         //detect other console
@@ -526,7 +707,7 @@ void game_over_loop() {
                 goto game_over_loop_start;
             }
             
-            render_game_over(cur_sel, true, game_was_mp);
+            render_game_over(cur_sel, true, game_was_mp, -1, false);
             wait_and_push_frame();
         }
 
@@ -546,6 +727,7 @@ int main() {
 
     //no stdio_init_all(): its UART would share uart0 with multiplayer
     board_detect();
+    scores_init();  //may erase flash, so before core 1 and any interrupts start
 
     pio_init();
     multicore_launch_core1(pio_loop);
@@ -573,9 +755,15 @@ int main() {
             case options_screen:
                 options_loop();
                 break;
+            case high_scores_screen:
+                high_scores_loop();
+                break;
         }
 
         fade(320, 0);
+        //scores from the other console are written while the screen is dark, unless a multiplayer game
+        //is starting (both consoles are exchanging messages then)
+        if (!multiplayer) scores_flush();
     }
 
     return 0;

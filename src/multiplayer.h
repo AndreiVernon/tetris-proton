@@ -16,11 +16,21 @@ typedef enum {
 	mp_msg_music_want  = 0x09, //bit 3 = from a game
 	mp_msg_music_pos   = 0x0A, //6 nibbles, high first
 	mp_msg_music_now   = 0x0B, //song at the position just sent, bit 3 = a game's
-	mp_msg_music_off   = 0x0C,
-	mp_msg_music_pause = 0x0D,
-	mp_msg_settings    = 0x0E, //song choice, music vol, sfx vol
+	mp_msg_ctrl        = 0x0C, //arg = mp_ctrl_t
+	mp_msg_scores      = 0x0D, //high score data, ended by an mp_ctrl_scores_* message
+	mp_msg_settings    = 0x0E, //song choice, music vol, sfx vol, brightness, refresh, bit depth
 	mp_msg_settings_end= 0x0F, //arg = flags
 } mp_msg_t;
+
+typedef enum {
+	mp_ctrl_music_off     = 0,
+	mp_ctrl_music_playing = 1,
+	mp_ctrl_music_paused  = 2,
+	mp_ctrl_scores_summary= 3, //table checksum
+	mp_ctrl_scores_run    = 4, //up to 10 scores
+} mp_ctrl_t;
+
+#define MP_BAUD 460800
 
 extern volatile bool received_ping;
 extern volatile bool mp_sync_ready;
@@ -28,13 +38,16 @@ extern volatile bool mp_sync_awaiting;
 extern volatile int mp_pause_received;
 extern volatile bool mp_game_conn_received;
 
-//a reply takes ~0.75 ms (two bytes plus the UART's ~280 us receive timeout on each side);
+//a reply takes ~0.2 ms (two bytes plus the UART's 32-bit receive timeout on each side);
 //this only limits how long "no console found" takes, a found console returns as soon as it replies
 #define MP_HANDSHAKE_TIMEOUT_US 3000
 
 void mp_uart_init();
 bool mp_send_msg(mp_msg_t msg);
 bool mp_send_msg_packed(mp_msg_t msg, uint8_t arg);
+//for long streams from the main loop: waits for an empty transmit FIFO, so the music sync sent from
+//the audio interrupt is never queued behind it and always has room
+void mp_send_bulk(mp_msg_t msg, uint8_t arg);
 void mp_drain_rx();
 void mp_reset_opts();
 

@@ -89,7 +89,8 @@ static int32_t shape_err;
 //A console with its music off leaves the link.
 #define SYNC_EVERY 16      //buffers, ~93 ms
 #define PEER_TIMEOUT 8     //sync periods
-#define LINK_DELAY 39      //samples from reading a position to the other console handling it: 7 bytes plus the UART receive timeout
+//samples from reading a position to the other console handling it: 7 bytes plus the UART receive timeout
+#define LINK_DELAY (((7 * 10 + 32) * SAMPLE_RATE + MP_BAUD / 2) / MP_BAUD)
 #define SYNC_DEADBAND 32
 #define SYNC_JUMP 512      //smaller offsets slew one sample per buffer (0.4% speed, inaudible)
 #define WANT_GAME 0x8
@@ -117,6 +118,7 @@ static bool want_chosen;   //follow song_choice when it changes
 
 #define SETTINGS_CHANGED 0x1  //just changed by the player
 #define SETTINGS_TOUCHED 0x2  //not the startup defaults
+#define SETTINGS_NIBBLES 6    //song choice, music vol, sfx vol, then the display settings
 static bool settings_touched;
 static uint32_t settings_acc;
 static int settings_nibbles;
@@ -258,14 +260,18 @@ static void join_song(int id, uint32_t out_pos) {
     song.pos = (out_pos + queued_samples()) % song.len;
 }
 
+static void send_pause() {
+    sent_paused = song_paused;
+    mp_send_msg_packed(mp_msg_ctrl, sent_paused ? mp_ctrl_music_paused : mp_ctrl_music_playing);
+}
+
 //position first: A needs B's before acting on B's request
 static void broadcast_song() {
     const uint32_t pos = song_output_pos();
     for (int shift = 20; shift >= 0; shift -= 4) mp_send_msg_packed(mp_msg_music_pos, (pos >> shift) & 0xF);
     mp_send_msg_packed(mp_msg_music_now, cur_song | (cur_game ? WANT_GAME : 0));
     mp_send_msg_packed(mp_msg_music_want, my_want);
-    sent_paused = song_paused;
-    mp_send_msg_packed(mp_msg_music_pause, sent_paused);
+    send_pause();
 }
 
 //game song > game silence (start jingle, crash) > audio page preview > menu song or silence > nothing yet
@@ -414,7 +420,7 @@ static void apply_audio_settings() {
     if (off != music_off) {
         music_off = off;
         forget_peer();
-        if (off) mp_send_msg(mp_msg_music_off);
+        if (off) mp_send_msg_packed(mp_msg_ctrl, mp_ctrl_music_off);
         else quiet_ticks = PEER_TIMEOUT;  //A: hear where B is before taking over the shared song again
     }
 
@@ -423,31 +429,35 @@ static void apply_audio_settings() {
 }
 
 static void send_settings(bool changed) {
+    const uint32_t display = display_settings_packed();
     mp_send_msg_packed(mp_msg_settings, song_choice);
     mp_send_msg_packed(mp_msg_settings, song_volume / VOLUME_STEP);
     mp_send_msg_packed(mp_msg_settings, sfx_volume / VOLUME_STEP);
+    for (int shift = 8; shift >= 0; shift -= 4) mp_send_msg_packed(mp_msg_settings, (display >> shift) & 0xF);
     mp_send_msg_packed(mp_msg_settings_end, (changed ? SETTINGS_CHANGED : 0) | (settings_touched ? SETTINGS_TOUCHED : 0));
 }
 
 void sound_peer_settings(uint8_t nibble) {
     settings_acc = (settings_acc << 4) | nibble;
-    if (settings_nibbles < 4) settings_nibbles++;
+    if (settings_nibbles < SETTINGS_NIBBLES + 1) settings_nibbles++;
 }
 
 void sound_peer_settings_end(uint8_t flags) {
-    const bool whole = settings_nibbles == 3;
+    const bool whole = settings_nibbles == SETTINGS_NIBBLES;
     settings_nibbles = 0;
     if (!whole || !audio_ready) return;
 
-    const int choice = (settings_acc >> 8) & 0xF;
-    const int music = ((settings_acc >> 4) & 0xF) * VOLUME_STEP;
-    const int effects = (settings_acc & 0xF) * VOLUME_STEP;
+    const int choice = (settings_acc >> 20) & 0xF;
+    const int music = ((settings_acc >> 16) & 0xF) * VOLUME_STEP;
+    const int effects = ((settings_acc >> 12) & 0xF) * VOLUME_STEP;
+    const uint32_t display = settings_acc & 0xFFF;
     if (choice > THEMEC_SONG || music > VOLUME_MAX || effects > VOLUME_MAX) return;
 
     //a change always wins; the periodic repeat is only taken over startup defaults, or by B on a disagreement
     const bool theirs_touched = flags & SETTINGS_TOUCHED;
     if (!(flags & SETTINGS_CHANGED) && !(theirs_touched && (!settings_touched || board_is_b))) return;
     if (theirs_touched) settings_touched = true;
+    if (display != display_settings_packed()) display_settings_peer(display);
     if (choice == song_choice && music == song_volume && effects == sfx_volume) return;
 
     song_choice = choice;
@@ -483,10 +493,7 @@ static void __not_in_flash_func(dma_audio_handler)() {
         fill_audio_buffer(i);
     }
 
-    if (song_paused != sent_paused && !music_off) {
-        sent_paused = song_paused;
-        mp_send_msg_packed(mp_msg_music_pause, sent_paused);
-    }
+    if (song_paused != sent_paused && !music_off) send_pause();
 
     if (++sync_count >= SYNC_EVERY) {
         sync_count = 0;
@@ -548,11 +555,17 @@ void play_audio(int id, int is_sfx) {
     restore_interrupts(irq);
 }
 
-void audio_settings_changed() {
+void settings_changed() {
     const uint32_t irq = save_and_disable_interrupts();
     settings_touched = true;
-    apply_audio_settings();
     send_settings(true);
+    restore_interrupts(irq);
+}
+
+void audio_settings_changed() {
+    const uint32_t irq = save_and_disable_interrupts();
+    apply_audio_settings();
+    settings_changed();
     restore_interrupts(irq);
 }
 

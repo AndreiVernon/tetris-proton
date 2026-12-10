@@ -17,6 +17,9 @@
 #define DAS_US 166667ULL  //10 frames at 60 fps
 #define ARR_US 33333ULL   //2 frames
 
+#define MENU_DELAY_US 300000ULL
+#define MENU_REPEAT_US 70000ULL
+
 RawInputState raw_inputs = {0};
 InputState cur_inputs = {0};
 
@@ -27,6 +30,7 @@ static uint8_t stable_buttons;
 static uint64_t changed_at[8];
 
 static uint64_t left_next_move, right_next_move;  //0 while released
+static uint64_t up_next_repeat, down_next_repeat;
 static bool last_pressed_dir; //0 = left, 1 = right
 static uint8_t up_buf, down_buf, left_edge_buf, right_edge_buf, a_buf, b_buf, start_buf, select_buf;
 
@@ -37,6 +41,7 @@ void init_inputs() {
     stable_buttons = 0;
     memset(changed_at, 0, sizeof(changed_at));
     left_next_move = right_next_move = 0ULL;
+    up_next_repeat = down_next_repeat = 0ULL;
     last_pressed_dir = false;
     up_buf = down_buf = left_edge_buf = right_edge_buf = a_buf = b_buf = start_buf = select_buf = 0;
 
@@ -89,25 +94,30 @@ static inline bool edge_activated_u8(uint8_t buf) {
     return (buf & 0b11u) == 0b01u;
 }
 
-//true on the press, then every ARR_US once held for DAS_US. dir: 0 = left, 1 = right
-static bool das_should_move(bool pressed, uint64_t *next_move, bool dir, uint64_t now) {
+//true on the press, then every `rate` once held for `delay`
+static bool repeat_fires(bool pressed, uint64_t *next, uint64_t delay, uint64_t rate, uint64_t now) {
     if (!pressed) {
-        *next_move = 0ULL;
+        *next = 0ULL;
         return false;
     }
 
-    if (*next_move == 0ULL) {
-        *next_move = now + DAS_US;
-        last_pressed_dir = dir;
+    if (*next == 0ULL) {
+        *next = now + delay;
         return true;
     }
 
-    if (now < *next_move) return false;
+    if (now < *next) return false;
 
     //fixed schedule, so the frame rate doesn't stretch the repeat rate; after a stall, start over from now
-    *next_move += ARR_US;
-    if (*next_move <= now) *next_move = now + ARR_US;
+    *next += rate;
+    if (*next <= now) *next = now + rate;
     return true;
+}
+
+//dir: 0 = left, 1 = right
+static bool das_should_move(bool pressed, uint64_t *next_move, bool dir, uint64_t now) {
+    if (pressed && *next_move == 0ULL) last_pressed_dir = dir;
+    return repeat_fires(pressed, next_move, DAS_US, ARR_US, now);
 }
 
 //three types of input
@@ -168,6 +178,8 @@ void get_inputs(void) {
     cur_inputs.b = cur_inputs.rot_left;
     cur_inputs.start = cur_inputs.hold;
     cur_inputs.select = cur_inputs.pause;
+    cur_inputs.up_repeat = repeat_fires(raw_inputs.up, &up_next_repeat, MENU_DELAY_US, MENU_REPEAT_US, now);
+    cur_inputs.down_repeat = repeat_fires(raw_inputs.down, &down_next_repeat, MENU_DELAY_US, MENU_REPEAT_US, now);
 
     if (hard_drop_dir) {
         //swap hard and soft
