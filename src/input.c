@@ -11,7 +11,7 @@
 
 //after a button changes, further changes to it are ignored this long so contact bounce can't
 //register as extra presses. The first change still counts right away, so this adds no lag.
-#define DEBOUNCE_US 12000ULL
+#define DEBOUNCE_US 8000ULL
 
 //das timings in microseconds
 #define DAS_US 166667ULL  //10 frames at 60 fps

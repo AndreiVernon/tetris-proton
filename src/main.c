@@ -38,7 +38,7 @@ static void move_menu_selection(int *cur_sel, int count) {
 #define AUTO_SLEEP_MS (60 * 1000)
 #define SLEEP_FADE_MS 250
 #define SLEEP_READY_MS 250
-#define PEER_GONE_MS 1000
+#define PEER_GONE_MS AUTO_SLEEP_MS - 25
 
 static volatile int power_request = -1;  //from the other console, -1 for none
 static volatile bool wake_request;
@@ -81,8 +81,13 @@ static bool send_sleep_ready(repeating_timer_t *timer) {
 
 //alone, or the other console is idle on its title screen too, or asleep
 static bool peer_lets_sleep() {
+    //with interrupts off: a message landing between reading the clock and peer_heard_ms would make
+    //the difference wrap around, which looked like the other console being gone
+    const uint32_t irq = save_and_disable_interrupts();
     const bool present = peer_heard && to_ms_since_boot(get_absolute_time()) - peer_heard_ms < PEER_GONE_MS;
-    return !present || peer_sleep_ready;
+    const bool ready = peer_sleep_ready;
+    restore_interrupts(irq);
+    return !present || ready;
 }
 
 static bool any_button() {
@@ -212,7 +217,7 @@ void main_menu_loop() {
             continue;  //the input that ended it (a, b or the wake press) would count here too
         }
 
-        move_menu_selection(&cur_sel, NUM_OPTS);
+        move_selection(&cur_sel, NUM_OPTS);
 
         if (cur_inputs.a) {
             break;
