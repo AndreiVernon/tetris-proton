@@ -836,6 +836,7 @@ void render_audio_options(int cur_sel) {
         case THEMEA_SONG: strcpy(text, "song a"); break;
         case THEMEB_SONG: strcpy(text, "song B"); break;
         case THEMEC_SONG: strcpy(text, "song C"); break;
+        case THEMED_SONG: strcpy(text, "song D"); break;
         default: strcpy(text, "off"); break;
     }
     draw_option("music:", text, 46, cur_sel == 0);

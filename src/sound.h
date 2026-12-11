@@ -9,8 +9,10 @@
 #define THEMEA_SONG 1
 #define THEMEB_SONG 2
 #define THEMEC_SONG 3
-#define TITLE_SONG 4
-#define ENDING_SONG 5
+#define THEMED_SONG 4
+#define TITLE_SONG 5
+#define ENDING_SONG 6
+#define LAST_THEME_SONG THEMED_SONG
 
 #define SILENCE_SFX 0
 #define CLEAR_SFX 1
@@ -29,8 +31,8 @@
 #define SOFT_DROP_SFX 14
 #define GAME_WIN_SFX 15
 
-#define CHOSEN_SONG 6   //song_choice, followed when it changes
-#define PREVIEW_SONG 7  //audio page preview of song_choice; outranks other menu music
+#define CHOSEN_SONG 7   //song_choice, followed when it changes
+#define PREVIEW_SONG 8  //audio page preview of song_choice; outranks other menu music
 
 #define VOLUME_MAX 100
 #define VOLUME_STEP 10

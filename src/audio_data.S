@@ -24,6 +24,7 @@ audio_track THEMEA, themeA
 #if !FAST_MODE
 audio_track THEMEB, themeB
 audio_track THEMEC, themeC
+audio_track THEMED, themeD
 #endif
 audio_track TITLE, title
 audio_track ENDING, ending

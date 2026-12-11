@@ -50,9 +50,11 @@ static const audio_track songs[] = {
     #if FAST_MODE
     TRACK(SILENCE),
     TRACK(SILENCE),
+    TRACK(SILENCE),
     #else
     TRACK(THEMEB),
     TRACK(THEMEC),
+    TRACK(THEMED),
     #endif
     TRACK(TITLE),
     TRACK(ENDING),
@@ -96,9 +98,10 @@ static int32_t shape_err;
 #define LINK_DELAY (((uint32_t)MP_FRAME_BITS(sizeof(mp_music_sync_t)) * SAMPLE_RATE + MP_BAUD / 2) / MP_BAUD)
 #define SYNC_DEADBAND 32
 #define SYNC_JUMP 512      //smaller offsets slew one sample per buffer (0.4% speed, inaudible)
-#define WANT_GAME 0x8
-#define WANT_PREVIEW 6     //the audio page's preview of song_choice
-#define NO_WANT 7          //starting up
+#define SONG_MASK 0x0F     //song ids, then these two
+#define WANT_PREVIEW 0x0E  //the audio page's preview of song_choice
+#define NO_WANT 0x0F       //starting up
+#define WANT_GAME 0x10
 
 static int cur_song = SILENCE_SONG;
 static bool cur_game;
@@ -278,13 +281,13 @@ static void broadcast_song() {
 
 //game song > game silence (start jingle, crash) > audio page preview > menu song or silence > nothing yet
 static int want_rank(uint8_t want) {
-    if ((want & 7) == NO_WANT) return 0;
-    if (want & WANT_GAME) return (want & 7) == SILENCE_SONG ? 3 : 4;
-    return (want & 7) == WANT_PREVIEW ? 2 : 1;
+    if ((want & SONG_MASK) == NO_WANT) return 0;
+    if (want & WANT_GAME) return (want & SONG_MASK) == SILENCE_SONG ? 3 : 4;
+    return (want & SONG_MASK) == WANT_PREVIEW ? 2 : 1;
 }
 
 static int want_song(uint8_t want) {
-    int id = want & 7;
+    int id = want & SONG_MASK;
     if (id == WANT_PREVIEW) id = song_choice < (int)NUM_SONGS ? song_choice : SILENCE_SONG;
     return id;
 }
@@ -362,7 +365,7 @@ void sound_peer_off() {
 static void peer_now(uint32_t pos, uint8_t now) {
     if (!audio_ready || music_off) return;
 
-    uint8_t id = now & 7;
+    uint8_t id = now & SONG_MASK;
     if (id >= NUM_SONGS) id = SILENCE_SONG;
     peer_song = id;
     peer_pos = pos;
@@ -447,7 +450,7 @@ void sound_peer_settings(const mp_settings_t *settings) {
     const int music = settings->music * VOLUME_STEP;
     const int effects = settings->sfx * VOLUME_STEP;
     const uint32_t display = settings->display;
-    if (choice > THEMEC_SONG || music > VOLUME_MAX || effects > VOLUME_MAX) return;
+    if (choice > LAST_THEME_SONG || music > VOLUME_MAX || effects > VOLUME_MAX) return;
 
     //a change always wins; the periodic repeat is only taken over startup defaults, or by B on a disagreement
     const uint8_t flags = settings->flags;

@@ -950,8 +950,8 @@ static bool audio_options_input(int *cur_sel) {
 
     if (cur_inputs.left_edge || cur_inputs.right_edge) {
         if (sel == 0) {
-            if (cur_inputs.left_edge) song_choice = (song_choice - 1 + 4) % 4;
-            if (cur_inputs.right_edge) song_choice = (song_choice + 1 + 4) % 4;
+            if (cur_inputs.left_edge) song_choice = (song_choice + LAST_THEME_SONG) % (LAST_THEME_SONG + 1);
+            if (cur_inputs.right_edge) song_choice = (song_choice + 1) % (LAST_THEME_SONG + 1);
             audio_settings_changed();
         }
 
