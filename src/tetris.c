@@ -171,6 +171,7 @@ static bool battle() {
 void reset_game() {
     //clear the playfield
     memset(matrix, EMPTY, sizeof(matrix));
+    clear_bursts();
 
     score = 0;
     level = cur_level;
@@ -559,8 +560,26 @@ void shift_lines(int row, int amount) {
 
 }
 
+//the middle of the piece just locked, in 1/256 px from the matrix's bottom left
+static void piece_center(int32_t *cx, int32_t *cy) {
+    int32_t sx = 0, sy = 0, n = 0;
+    for (int y = 0; y < active_piece.size; y++) {
+        for (int x = 0; x < active_piece.size; x++) {
+            if (!active_piece.mask[y * active_piece.size + x]) continue;
+            sx += 2 * (active_piece.x + x) + 1;
+            sy += 2 * (active_piece.y + y) + 1;
+            n++;
+        }
+    }
+    *cx = n ? sx * 256 / n : 0;
+    *cy = n ? sy * 256 / n : 0;
+}
+
 //checks for completed lines and removes them
 int check_lines() {
+    int32_t burst_x, burst_y;
+    piece_center(&burst_x, &burst_y);
+
     int cleared = 0;
     for (int y = 0; y < M_HEIGHT; y++) {
         int cleared_cnt = 0;
@@ -575,6 +594,8 @@ int check_lines() {
         //line has been cleared
         if (cleared_cnt == M_WIDTH) {
             if (memchr(matrix[y], GARBAGE, M_WIDTH)) cheese_cleared++;
+            //y + cleared: where the row was drawn, before the full rows under it moved it down
+            if (clear_effect) burst_row(matrix[y], y + cleared, burst_x, burst_y);
             shift_lines(y, -1);
             //next line was pulled down to current y, don't skip it
             y--;

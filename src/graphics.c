@@ -1,5 +1,7 @@
 #include "pico/stdlib.h"
+#include "pico/rand.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "graphics.h"
 #include "sound.h"
@@ -88,6 +90,105 @@ void render_matrix() {
             if (frame_y >= FRAME_HEIGHT || frame_x >= FRAME_WIDTH) continue;
 
             set_block_color(frame_y, frame_x, matrix[y][x], true);
+        }
+    }
+}
+
+bool clear_effect = CLEAR_EFFECT_DEF;
+
+//line clear bursts: speeds in px/s, gravity in px/s^2
+#define BURST_CHANCE 65  //% of a row's blocks that become a pixel
+#define BURST_PUSH 60     //away from the piece, random up to this
+#define BURST_SPREAD 35   //random sideways speed either way, up to this
+#define BURST_POP_MIN -90 //random vertical speed, up is positive
+#define BURST_POP_MAX 70
+#define BURST_GRAVITY 250
+#define BURST_LIFE_MIN_MS 250
+#define BURST_LIFE_MAX_MS 600
+#define BURST_FADE_MS 100  //the end of a pixel's life it spends fading out
+#define BURST_MAX_DT_MS 50
+#define BURST_PIXELS 96    //a tetris makes about 28
+
+//positions in 1/256 px from the panel's bottom left, speeds in 1/256 px/s
+typedef struct {
+    int32_t x, y, vx, vy;
+    uint16_t age_ms, life_ms;
+    uint8_t shape;
+} burst_pixel_t;
+
+static burst_pixel_t bursts[BURST_PIXELS];
+static int burst_count;
+static uint32_t burst_last_ms;
+
+//lo..hi inclusive
+static int32_t rand_range(int32_t lo, int32_t hi) {
+    return lo + (int32_t)(get_rand_32() % (uint32_t)(hi - lo + 1));
+}
+
+void burst_row(const uint8_t *cells, int row, int32_t origin_x, int32_t origin_y) {
+    origin_x += MATRIX_OFFSET_X << 8;
+    origin_y += MATRIX_OFFSET_Y << 8;
+
+    for (int x = 0; x < M_WIDTH && burst_count < BURST_PIXELS; x++) {
+        if (rand_range(0, 99) >= BURST_CHANCE) continue;
+
+        burst_pixel_t *p = &bursts[burst_count++];
+        //anywhere in its block
+        p->x = ((MATRIX_OFFSET_X + 2 * x) << 8) + rand_range(0, 511);
+        p->y = ((MATRIX_OFFSET_Y + 2 * row) << 8) + rand_range(0, 511);
+
+        int32_t dx = p->x - origin_x, dy = p->y - origin_y;
+        const int32_t ax = abs(dx), ay = abs(dy);
+        //|(dx, dy)| to within a few %, without a square root
+        int32_t len = ax > ay ? ax + ay * 3 / 8 : ay + ax * 3 / 8;
+        if (len < 128) {
+            //right on the piece: no push, only the spread
+            dx = dy = 0;
+            len = 1;
+        }
+
+        const int32_t push = rand_range(0, BURST_PUSH << 8);
+        p->vx = dx * push / len + rand_range(-(BURST_SPREAD << 8), BURST_SPREAD << 8);
+        p->vy = dy * push / len + rand_range(BURST_POP_MIN * 256, BURST_POP_MAX * 256);
+
+        p->age_ms = 0;
+        p->life_ms = rand_range(BURST_LIFE_MIN_MS, BURST_LIFE_MAX_MS);
+        p->shape = cells[x];
+    }
+}
+
+void clear_bursts() {
+    burst_count = 0;
+}
+
+//moves the pixels on, unless the game is paused, and draws them over everything
+static void render_bursts(bool draw) {
+    const uint32_t now = to_ms_since_boot(get_absolute_time());
+    int32_t dt = now - burst_last_ms;
+    burst_last_ms = now;
+    if (dt > BURST_MAX_DT_MS) dt = BURST_MAX_DT_MS;
+    if (game_paused) dt = 0;
+
+    for (int i = 0; i < burst_count; i++) {
+        burst_pixel_t *p = &bursts[i];
+        p->age_ms += dt;
+        p->x += p->vx * dt / 1000;
+        p->y += p->vy * dt / 1000;
+        p->vy -= (BURST_GRAVITY << 8) * dt / 1000;
+
+        const int px = p->x >> 8, py = p->y >> 8;
+        if (p->age_ms >= p->life_ms || px < 0 || px >= FRAME_WIDTH || py < 0) {
+            *p = bursts[--burst_count];
+            i--;
+            continue;
+        }
+        if (!draw || py >= FRAME_HEIGHT) continue;
+
+        uint8_t *rgb = framebuffer[py][px];
+        set_pixel_color(rgb, p->shape, false);
+        const int left = p->life_ms - p->age_ms;
+        if (left < BURST_FADE_MS) {
+            for (int c = 0; c < 3; c++) rgb[c] = rgb[c] * left / BURST_FADE_MS;
         }
     }
 }
@@ -301,7 +402,8 @@ void draw_text(const char *s, int x, int y, int justify, bool underline, bool ad
     }
 }
 
-#if SHOW_FPS
+int show_fps = SHOW_FPS_DEF;
+
 //right-aligned in the top right corner, `line` rows of text down, on a black backing exactly the
 //size of the digits shown so they stay readable over the background. Capped at max_digits nines.
 static void draw_counter(uint32_t value, int max_digits, int line, uint8_t color) {
@@ -338,23 +440,20 @@ static void render_fps() {
         window_start_us = now;
     }
 
-#if SHOW_FPS == 1
-    draw_counter(fps, 3, 0, SELECTED_TEXT);
-#elif SHOW_FPS == 2
-    draw_counter(refresh_hz, 4, 0, SELECTED_TEXT);
-#else
-    draw_counter(fps, 3, 0, L_PIECE);
-    draw_counter(refresh_hz, 4, 1, SELECTED_TEXT);
-#endif
+    if (show_fps == 1) {
+        draw_counter(fps, 3, 0, SELECTED_TEXT);
+    } else if (show_fps == 2) {
+        draw_counter(refresh_hz, 4, 0, SELECTED_TEXT);
+    } else if (show_fps == 3) {
+        draw_counter(fps, 3, 0, L_PIECE);
+        draw_counter(refresh_hz, 4, 1, SELECTED_TEXT);
+    }
 }
-#endif
 
 void wait_and_push_frame() {
     scores_tick();
     display_settings_tick();
-#if SHOW_FPS
     render_fps();
-#endif
     display_present();
 }
 
@@ -473,6 +572,8 @@ void render_frame() {
 
     draw_text(line1, 20, 10, 0, false, false, UNSELECTED_TEXT);
     draw_text(line2, 20, 4, 0, false, false, SELECTED_TEXT);
+
+    render_bursts(!hidden);
 
     if (game_paused) dim_screen(0.1f);
 }
@@ -784,7 +885,7 @@ static void draw_option(const char *label, const char *value, int y, bool select
 }
 
 void render_options_menu(int cur_sel) {
-    //0 - input
+    //0 - game
     //1 - audio
     //2 - display
     //3 - back
@@ -793,25 +894,30 @@ void render_options_menu(int cur_sel) {
 
     draw_text("options", 32, 56, 0, true, false, O_PIECE);
 
-    draw_text("input", 32, 40, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("game", 32, 40, 0, false, cur_sel == 0, cur_sel == 0 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("audio", 32, 32, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("display", 32, 24, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
     draw_text("back", 32, 9, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
-void render_input_options(int cur_sel) {
+void render_game_options(int cur_sel) {
     //0 - hard drop dir
-    //1 - back
-    //2 - reset
+    //1 - line clear effect
+    //2 - fps counter
+    //3 - back
+    //4 - reset
+    static const char *const fps_names[SHOW_FPS_MODES] = {"off", "game", "panel", "both"};
 
     display_clear();
 
-    draw_text("input", 32, 56, 0, true, false, O_PIECE);
+    draw_text("game", 32, 56, 0, true, false, O_PIECE);
 
     draw_option("hard drop:", hard_drop_dir ? "up" : "dwn", 46, cur_sel == 0);
+    draw_option("effects:", clear_effect ? "on" : "off", 39, cur_sel == 1);
+    draw_option("fps:", fps_names[show_fps], 32, cur_sel == 2);
 
-    draw_text("back", 32, 9, 0, false, cur_sel == 1, cur_sel == 1 ? SELECTED_TEXT : UNSELECTED_TEXT);
-    draw_text("reset", 32, 2, 0, false, cur_sel == 2, cur_sel == 2 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("back", 32, 9, 0, false, cur_sel == 3, cur_sel == 3 ? SELECTED_TEXT : UNSELECTED_TEXT);
+    draw_text("reset", 32, 2, 0, false, cur_sel == 4, cur_sel == 4 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 static void volume_text(char *text, size_t size, int volume) {

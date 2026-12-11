@@ -4,7 +4,7 @@
 //also included by audio_data.S: keep anything but #defines inside the __ASSEMBLER__ guard
 
 //1 = leave out themes B, C and D for faster uploads; they play silence
-#define FAST_MODE 0
+#define FAST_MODE 1
 
 #define SILENCE_LENGTH 512
 

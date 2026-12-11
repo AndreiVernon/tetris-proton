@@ -60,6 +60,8 @@ static void forget_player() {
     last_mode_sel = last_mp_mode_sel = 0;
     mode_settings_reset();
     hard_drop_dir = HARD_DROP_DIR_DEF;
+    clear_effect = CLEAR_EFFECT_DEF;
+    show_fps = SHOW_FPS_DEF;
 }
 
 void power_peer(uint8_t ctrl) {
@@ -744,8 +746,10 @@ static float brightness_value() {
     return brightness_levels[brightness_level] / 100.0f;
 }
 
-static void reset_input_options() {
+static void reset_game_options() {
     hard_drop_dir = HARD_DROP_DIR_DEF;
+    clear_effect = CLEAR_EFFECT_DEF;
+    show_fps = SHOW_FPS_DEF;
 }
 
 //refresh depends on brightness and bit depth: a fixed rate above the new limit becomes the limit
@@ -910,10 +914,10 @@ static bool display_options_input(int *cur_sel) {
 
     return false;
 }
-//input page: 0 - hard drop dir, 1 - back, 2 - reset
+//game page: 0 - hard drop dir, 1 - line clear effect, 2 - fps counter, 3 - back, 4 - reset
 //returns true to go back to the options menu
-static bool input_options_input(int *cur_sel) {
-    move_menu_selection(cur_sel, 3);
+static bool game_options_input(int *cur_sel) {
+    move_menu_selection(cur_sel, 5);
     const int sel = *cur_sel;
 
     if (sel == 0 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
@@ -921,13 +925,23 @@ static bool input_options_input(int *cur_sel) {
         play_audio(SWITCH_OPTION_SFX, true);
     }
 
-    if (sel == 2 && cur_inputs.a) {
-        reset_input_options();
+    if (sel == 1 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+        clear_effect = !clear_effect;
+        play_audio(SWITCH_OPTION_SFX, true);
+    }
+
+    if (sel == 2 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+        show_fps = (show_fps + (cur_inputs.right_edge ? 1 : SHOW_FPS_MODES - 1)) % SHOW_FPS_MODES;
+        play_audio(SWITCH_OPTION_SFX, true);
+    }
+
+    if (sel == 4 && cur_inputs.a) {
+        reset_game_options();
         play_audio(SELECT_OPTION_SFX, true);
     }
 
     //go back
-    if ((sel == 1 && cur_inputs.a) || cur_inputs.b) {
+    if ((sel == 3 && cur_inputs.a) || cur_inputs.b) {
         play_audio(SELECT_OPTION_SFX, true);
         return true;
     }
@@ -985,7 +999,7 @@ static bool audio_options_input(int *cur_sel) {
 
 typedef enum {
     options_menu,
-    input_options,
+    game_options,
     audio_options,
     display_options,
 } options_page_t;
@@ -1013,17 +1027,17 @@ void options_loop() {
                 break;
             }
             if (cur_inputs.a) {
-                page = cur_sel == 0 ? input_options : cur_sel == 1 ? audio_options : display_options;
+                page = cur_sel == 0 ? game_options : cur_sel == 1 ? audio_options : display_options;
                 cur_sel = 0;
                 play_audio(SELECT_OPTION_SFX, true);
             }
         } else {
             bool back = false;
-            if (page == input_options) back = input_options_input(&cur_sel);
+            if (page == game_options) back = game_options_input(&cur_sel);
             if (page == audio_options) back = audio_options_input(&cur_sel);
             if (page == display_options) back = display_options_input(&cur_sel);
             if (back) {
-                cur_sel = page == input_options ? 0 : page == audio_options ? 1 : 2;
+                cur_sel = page == game_options ? 0 : page == audio_options ? 1 : 2;
                 page = options_menu;
             }
         }
@@ -1036,8 +1050,8 @@ void options_loop() {
             case options_menu:
                 render_options_menu(cur_sel);
                 break;
-            case input_options:
-                render_input_options(cur_sel);
+            case game_options:
+                render_game_options(cur_sel);
                 break;
             case audio_options:
                 render_audio_options(cur_sel);

@@ -4,17 +4,28 @@
 #include "pico/stdlib.h"
 #include "modes.h"
 
-#define SHOW_FPS 0  //top right counter: 1 = game frames per second, 2 = panel refreshes per second, 3 = both (frames orange, refreshes below)
+//top right counter: 0 = off, 1 = game frames per second, 2 = panel refreshes per second,
+//3 = both (frames orange, refreshes below)
+#define SHOW_FPS_DEF 0
+#define SHOW_FPS_MODES 4
+extern int show_fps;
 #define FPS_WINDOW_MS 300  //how often the fps counter updates (averaged over this window)
 
+#define CLEAR_EFFECT_DEF true
+extern bool clear_effect;  //cleared lines burst into pixels
+
 void wait_and_push_frame();
+
+//a cleared matrix row bursts away from (origin_x, origin_y), in 1/256 px from the matrix's bottom left
+void burst_row(const uint8_t *cells, int row, int32_t origin_x, int32_t origin_y);
+void clear_bursts();
 
 void render_frame();
 //the game screen with a big 3, 2 or 1 over the playfield; 0 for none
 void render_countdown(int n);
 void render_main_menu(int cur_sel);
 void render_options_menu(int cur_sel);
-void render_input_options(int cur_sel);
+void render_game_options(int cur_sel);
 void render_audio_options(int cur_sel);
 void render_display_options(int cur_sel, int brightness_pct, uint32_t refresh_hz, int bits, int speed);
 void render_game_over(int cur_sel, bool mp_wait, bool game_was_mp, int place, bool saved);
