@@ -10,6 +10,7 @@
 #include "sound.h"
 #include "multiplayer.h"
 #include "modes.h"
+#include "demo.h"
 
 #define DISCONNECT_CHECK_MS 80  //check for connection presence every x ms
 #define PING_INTERVAL_MS 20  //several pings per check window, so one lost byte isn't a disconnect
@@ -97,6 +98,10 @@ int last_kick_index = 0;  //wall kick test (0-4) used by the last successful rot
 
 volatile bool in_game = false;
 int game_connected = true;
+
+bool demo_mode = false;
+int pieces_spawned = 0;
+int pieces_locked = 0;
 
 //from bottom left to top right
 const uint8_t piece_masks[7][25] = {
@@ -227,6 +232,8 @@ void reset_game() {
     combo_counter = -1;
 
     mp_pause_received = 0;
+    pieces_spawned = 0;
+    pieces_locked = 0;
 }
 
 //check if current piece is colliding with blocks on playfield
@@ -315,6 +322,11 @@ uint32_t get_rand_32_uniform_scaled(uint32_t max) {
 void gen_rand_bag(bool second_half) {
     int *arr = &rand_bag[second_half ? 7 : 0];
 
+    if (demo_mode) {
+        for (int i = 0; i < 7; i++) arr[i] = demo_next_piece();
+        return;
+    }
+
     //fill array with numbers 0-6
     for (int i = 0; i < 7; i++)
         arr[i] = i;
@@ -379,6 +391,7 @@ void spawn_piece(int new_shape) {
     lowest_height_reached = piece_bottom_row();
     lock_reset_count = 0;
     has_landed = false;
+    pieces_spawned++;
 }
 
 //move piece left or right
@@ -1008,6 +1021,7 @@ void update_clear() {
     uint32_t base_score = 0;
     int lines_to_send = 0;
     bool qualifies_for_b2b = false;
+    bool b2b_bonus = false;
 
     if (tspin_type > 0) {
         //T-Spin family
@@ -1098,6 +1112,7 @@ void update_clear() {
     //back-to-back handling: if action qualifies and previous b2b active then apply bonus
     if (qualifies_for_b2b) {
         if (back_to_back_active) {
+            b2b_bonus = true;
             //back-to-back bonus = +50% action total
             //we'll add base_score/2 extra (integer math)
             uint32_t b2b_bonus = base_score / 2;
@@ -1113,15 +1128,14 @@ void update_clear() {
         }
         //set/continue back-to-back active
         back_to_back_active = true;
-    } else {
-        //t-spins without line clears do not break existing b2b; other actions do
-        if (tspin_type > 0 && cleared == 0) {
-            //do nothing, do not break b2b
-        } else {
-            //any non-qualifying action breaks b2b
-            back_to_back_active = false;
-        }
+    } else if (cleared > 0) {
+        //only a single, double or triple without a t-spin breaks b2b
+        back_to_back_active = false;
     }
+
+    const bool perfect = cleared > 0 && perfect_clear_check();
+    if (demo_mode && cleared > 0) show_clear_caption(cleared, tspin_type, b2b_bonus, combo_counter, perfect);
+    pieces_locked++;
 
     //perfect clear -> award 10 lines to opponent (send), not add_garbage
     if (perfect_clear_check()) {
@@ -1492,4 +1506,53 @@ void game_loop() {
     render_frame();
 
     cur_screen = game_over_screen;
+}
+
+#define DEMO_END_MS 3000   //on the perfect clear, then it starts over
+#define DEMO_FADE_MS 400
+
+//the idle demo: the planned game through the real one, over and over, until stop() says so. It's
+//called each frame right after the buttons are read.
+void demo_play(bool (*stop)(void)) {
+    multiplayer = false;
+    cur_mode = MODE_ZEN;
+    cur_level = cur_gravity = DEMO_GRAVITY;
+    demo_mode = true;
+    input_virtual(true);
+
+    //it ends on a perfect clear, so it starts over without a fade
+    for (bool first = true;; first = false) {
+        cancel_generation_timer();
+        cancel_lock_timer();
+        demo_restart();
+        reset_game();
+        held_piece_shape = demo_start_hold();
+        render_frame();
+        if (first) fade(DEMO_FADE_MS, 1);
+
+        uint32_t done_ms = 0;
+        while (!game_over) {
+            demo_press();
+            get_inputs();
+            if (stop()) goto stopped;
+
+            //on the last placement it stops there: the next piece doesn't come out
+            if (!demo_done()) update_game();
+            render_frame();
+            wait_and_push_frame();
+
+            const uint32_t now = to_ms_since_boot(get_absolute_time());
+            if (demo_done() && !done_ms) done_ms = now;
+            if (done_ms && now - done_ms >= DEMO_END_MS) break;
+        }
+    }
+
+stopped:
+    cancel_generation_timer();
+    cancel_gravity();
+    cancel_lock_timer();
+    input_virtual(false);
+    get_inputs();  //the press that stopped it is used up here
+    demo_mode = false;
+    game_over = 0;
 }

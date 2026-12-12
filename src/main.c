@@ -50,6 +50,22 @@ static volatile bool peer_heard;
 static volatile uint32_t peer_heard_ms;
 static repeating_timer_t sleep_ready_timer;
 
+//idle on the title screen: the demo (or sleep), which sleeps after demo_lengths_min (0 = never)
+static const uint16_t demo_lengths_min[] = {10, 30, 60, 120, 240, 0};
+static const char *const demo_length_names[] = {"10m", "30m", "1h", "2h", "4h", "infinite"};
+#define DEMO_LENGTHS ((int)(sizeof(demo_lengths_min) / sizeof(demo_lengths_min[0])))
+#define DEMO_LENGTH_DEF 5  //infinite
+#define IDLE_DEMO_DEF true
+#define DEMO_BRIGHTNESS 0.25f
+#define DEMO_FADE_MS 400
+
+static bool idle_demo = IDLE_DEMO_DEF;
+static int demo_length = DEMO_LENGTH_DEF;
+static bool demo_dimmed;  //the demo's brightness in place of the setting
+
+static void apply_display_settings();
+static void display_settings_changed();
+
 //what a player chose, forgotten when the console sleeps: the next one starts fresh
 static char last_name[NAME_LEN];  //the last a record was saved under after a game
 static bool has_last_name;
@@ -133,29 +149,110 @@ static void sleep_loop(int fade_ms) {
     sound_sleep(false);
 }
 
-//0 - sleep, 1 - restart, 2 - cancel; true if it slept
+static bool demo_released;   //the controller let go since the demo started
+static uint32_t demo_end_ms;  //0 for never
+static bool demo_timed_out;
+
+static bool demo_should_stop() {
+    if (power_request == mp_power_restart) restart();
+    if (wake_request) return true;
+
+    if (!input_controller_pressed()) {
+        demo_released = true;
+    } else if (demo_released) {
+        mp_send_u8(MP_POWER, mp_power_wake);
+        return true;
+    }
+
+    if (demo_end_ms && (int32_t)(to_ms_since_boot(get_absolute_time()) - demo_end_ms) >= 0) {
+        demo_timed_out = true;
+        return true;
+    }
+    return false;
+}
+
+//silent and dimmed: the demo game on the left console, the logo on the right. Until a button on
+//either console, or its time is up: then it sleeps.
+static void demo_loop(int fade_ms) {
+    fade(fade_ms, 0);
+    sound_sleep(true);
+    sleep_ready = true;
+    forget_player();
+    wake_request = false;
+    demo_released = false;
+    demo_timed_out = false;
+    const uint32_t minutes = demo_lengths_min[demo_length];
+    demo_end_ms = minutes ? to_ms_since_boot(get_absolute_time()) + minutes * 60000 : 0;
+    if (minutes && !demo_end_ms) demo_end_ms = 1;
+    demo_dimmed = true;
+    apply_display_settings();
+
+    if (board_is_b) {
+        render_demo_title();
+        fade(DEMO_FADE_MS, 1);
+        while (1) {
+            get_inputs();
+            if (demo_should_stop()) break;
+            render_demo_title();
+            wait_and_push_frame();
+        }
+    } else {
+        demo_play(demo_should_stop);
+    }
+
+    if (demo_timed_out) sleep_loop(SLEEP_FADE_MS);
+    else fade(250, 0);
+    demo_dimmed = false;
+    apply_display_settings();
+
+    power_request = -1;
+    sleep_ready = false;
+    sound_sleep(false);
+}
+
+//0 - sleep, 1 - demo, 2 - restart, 3 - idle, 4 - demo length, 5 - cancel; true if it slept or
+//played the demo
 static bool power_menu_loop() {
     int cur_sel = 0;
 
     while (1) {
         get_inputs();
         if (power_request >= 0) return false;  //the other console chose first: the title loop follows it
-        move_selection(&cur_sel, 3);
+        move_selection(&cur_sel, 6);
 
-        if (cur_inputs.b || (cur_sel == 2 && cur_inputs.a)) {
+        if (cur_sel == 3 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+            idle_demo = !idle_demo;
+            display_settings_changed();
+            play_audio(SWITCH_OPTION_SFX, true);
+        }
+
+        if (cur_sel == 4 && (cur_inputs.left_edge || cur_inputs.right_edge)) {
+            const int next = demo_length + (cur_inputs.right_edge ? 1 : -1);
+            if (next < 0 || next >= DEMO_LENGTHS) {
+                play_audio(PIECE_LOCK_SFX, true);
+            } else {
+                demo_length = next;
+                display_settings_changed();
+                play_audio(MOVE_SFX, true);
+            }
+        }
+
+        if (cur_inputs.b || (cur_sel == 5 && cur_inputs.a)) {
             play_audio(SELECT_OPTION_SFX, true);
             return false;
         }
 
-        if (cur_inputs.a) {
+        if (cur_inputs.a && cur_sel <= 2) {
+            static const mp_power_t choices[] = {mp_power_sleep, mp_power_demo, mp_power_restart};
             play_audio(SELECT_OPTION_SFX, true);
-            mp_send_u8(MP_POWER, cur_sel == 0 ? mp_power_sleep : mp_power_restart);
-            if (cur_sel == 1) restart();
-            sleep_loop(SLEEP_FADE_MS);
+            mp_send_u8(MP_POWER, choices[cur_sel]);
+            if (cur_sel == 2) restart();
+            if (cur_sel == 1) demo_loop(SLEEP_FADE_MS);
+            else sleep_loop(SLEEP_FADE_MS);
             return true;
         }
 
-        render_power_menu(cur_sel);
+        render_power_menu(cur_sel, idle_demo, demo_length_names[demo_length]);
         wait_and_push_frame();
     }
 }
@@ -197,8 +294,11 @@ void main_menu_loop() {
             //without the title song (music off, or the other console's game music), right away
             const int song_left = sound_title_ms_left();
             if (song_left < 0 || song_left <= SLEEP_FADE_MS) {
-                mp_send_u8(MP_POWER, mp_power_sleep);  //it may not have seen this one get ready yet
-                sleep_loop(song_left < 0 ? SLEEP_FADE_MS : song_left);
+                const int fade_ms = song_left < 0 ? SLEEP_FADE_MS : song_left;
+                //it may not have seen this one get ready yet
+                mp_send_u8(MP_POWER, idle_demo ? mp_power_demo : mp_power_sleep);
+                if (idle_demo) demo_loop(fade_ms);
+                else sleep_loop(fade_ms);
                 slept = away = true;
             }
         }
@@ -206,6 +306,10 @@ void main_menu_loop() {
         if (power_request == mp_power_restart) restart();
         if (power_request == mp_power_sleep) {
             sleep_loop(SLEEP_FADE_MS);
+            slept = away = true;
+        }
+        if (power_request == mp_power_demo) {
+            demo_loop(SLEEP_FADE_MS);
             slept = away = true;
         }
 
@@ -756,7 +860,7 @@ static void reset_game_options() {
 static void apply_display_settings() {
     max_refresh_hz = display_max_refresh(brightness_value(), bit_depth);
     if (refresh_setting >= max_refresh_hz) refresh_setting = 0;
-    display_configure(brightness_value(), refresh_setting, bit_depth);
+    display_configure(demo_dimmed ? DEMO_BRIGHTNESS : brightness_value(), refresh_setting, bit_depth);
 }
 
 //from the other console, applied by the main loop; -1 = none
@@ -767,7 +871,7 @@ uint32_t display_settings_packed() {
     for (int i = 0; i < REFRESH_RATES; i++) {
         if (refresh_rates[i] == refresh_setting) refresh = i + 1;
     }
-    return (brightness_level << 8) | (refresh << 4) | (bit_depth - BIT_DEPTH_MIN);
+    return (!idle_demo << 15) | (demo_length << 12) | (brightness_level << 8) | (refresh << 4) | (bit_depth - BIT_DEPTH_MIN);
 }
 
 void display_settings_peer(uint32_t packed) {
@@ -779,11 +883,15 @@ void display_settings_tick() {
     if (packed < 0) return;
     peer_display = -1;
 
+    const bool demo = !((packed >> 15) & 1);
+    const int length = (packed >> 12) & 0x7;
     const int level = (packed >> 8) & 0xF;
     const int refresh = (packed >> 4) & 0xF;
     const int bits = (packed & 0xF) + BIT_DEPTH_MIN;
-    if (level >= BRIGHTNESS_LEVELS || refresh > REFRESH_RATES || bits > DISPLAY_MAX_BITS) return;
+    if (length >= DEMO_LENGTHS || level >= BRIGHTNESS_LEVELS || refresh > REFRESH_RATES || bits > DISPLAY_MAX_BITS) return;
 
+    idle_demo = demo;
+    demo_length = length;
     brightness_level = level;
     refresh_setting = refresh ? refresh_rates[refresh - 1] : 0;
     bit_depth = bits;

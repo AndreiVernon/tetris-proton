@@ -1,15 +1,15 @@
 new features (stretch):
--idle display menu
---put on power menu
---shows gameplay demo on one screen and info / controls on the other
+X-idle display menu
+X--put on power menu
+X--shows gameplay demo on one screen and info / controls on the other
 --include credits? say it was a 362 project by andrei and amy then put with help from the others
 -tutorial
 X-high scores
 X-sleep / restart via controller inputs
--visual effect for line clear
+X-visual effect for line clear
 X-more gamemodes and choose between them when selecting multi / singleplayer
 X--multiplayer time attack mode (highest score in given time)
--rip better song C - make that song B and current B -> C
+X-rip better song C - make that song B and current B -> C
 
 ------
 X-score

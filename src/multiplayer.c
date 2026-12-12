@@ -270,7 +270,7 @@ static void handle(mp_type_t type, const uint8_t *p) {
             break;
 
         case MP_POWER:
-            if (p[0] <= mp_power_wake) power_peer(p[0]);
+            if (p[0] <= mp_power_demo) power_peer(p[0]);
             break;
 
         case MP_SLEEP_READY:

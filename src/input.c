@@ -131,13 +131,30 @@ static bool das_should_move(bool pressed, uint64_t *next_move, bool dir, uint64_
     return repeat_fires(pressed, next_move, DAS_US, ARR_US, now);
 }
 
+static bool virtual_on;
+static uint8_t virtual_buttons;
+
+void input_virtual(bool on) {
+    virtual_on = on;
+    virtual_buttons = 0;
+}
+
+void input_virtual_buttons(uint8_t buttons) {
+    virtual_buttons = buttons;
+}
+
+bool input_controller_pressed() {
+    return stable_buttons != 0;
+}
+
 //three types of input
 //1: no processing (just mirror the button state): soft drop
 //2: hold and release (only activate after releasing and repressing): rotation, pause, hold, hard drop
 //3: DAS (move once on press, wait DAS_US, then move every ARR_US): move left, move right
 void get_inputs(void) {
     const uint64_t now = time_us_64();
-    const uint8_t buttons = debounce(read_controller(), now);
+    const uint8_t real = debounce(read_controller(), now);
+    const uint8_t buttons = virtual_on ? virtual_buttons : real;
 
     raw_inputs.a      = buttons & (1u << 0);
     raw_inputs.b      = buttons & (1u << 1);

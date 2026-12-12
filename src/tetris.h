@@ -75,4 +75,9 @@ extern volatile bool in_game;
 void game_loop();
 void init_game_blank();
 
+//the idle demo, until stop() (called each frame after the buttons are read) says so
+void demo_play(bool (*stop)(void));
+extern bool demo_mode;
+extern int pieces_spawned, pieces_locked;  //this game
+
 #endif

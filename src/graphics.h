@@ -53,7 +53,12 @@ void render_high_scores(board_t board, int top, int selected, bool prev, bool ne
 //(space for none), or NULL
 void render_code_entry(const char *title, const char *code, int len, int cursor, const char *seps);
 void render_admin_menu(int cur_sel);
-void render_power_menu(int cur_sel);
+//idle_demo: idle shows the demo instead of sleeping; demo_length: how long it runs, as shown
+void render_power_menu(int cur_sel, bool idle_demo, const char *demo_length);
+//the idle demo: the clear just made, shown under the playfield for a moment
+void show_clear_caption(int lines, int tspin, bool b2b, int combo, bool perfect);
+//the idle demo's other screen: the logo and what to do
+void render_demo_title();
 void render_admin_confirm(const char *line1, const char *line2, bool line1_red, int cur_sel);
 void render_pause(int cur_sel, bool can_restart);
 void render_disconnected();

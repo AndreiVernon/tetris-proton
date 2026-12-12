@@ -543,7 +543,9 @@ void play_audio(int id, int is_sfx) {
     //the DMA IRQ mixes from these fields: change them all at once
     const uint32_t irq = save_and_disable_interrupts();
     if (is_sfx) {
-        if (id == SILENCE_SFX) {
+        if (sleeping) {
+            //the idle demo plays the game without a sound
+        } else if (id == SILENCE_SFX) {
             for (uint32_t v = 0; v < NUM_SFX; v++) voices[v].pos = voices[v].len;
         } else if (id > 0 && id < (int)NUM_SFX) {
             stream_start(&voices[id], &sfx[id]);

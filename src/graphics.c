@@ -101,7 +101,7 @@ bool clear_effect = CLEAR_EFFECT_DEF;
 #define BURST_PUSH 60     //away from the piece, random up to this
 #define BURST_SPREAD 35   //random sideways speed either way, up to this
 #define BURST_POP_MIN -90 //random vertical speed, up is positive
-#define BURST_POP_MAX 70
+#define BURST_POP_MAX 30
 #define BURST_GRAVITY 250
 #define BURST_LIFE_MIN_MS 250
 #define BURST_LIFE_MAX_MS 600
@@ -297,6 +297,7 @@ int char_to_idx(char c) {
         if (c == '^') return 42;  //up arrow
         if (c == '_') return 43;  //down arrow
         if (c == '.') return 44;
+        if (c == '-') return 45;
         if (c == ' ') return -2;
         return -1;
 };
@@ -495,6 +496,62 @@ static void render_lines_left(int left, int goal) {
     }
 }
 
+#define CAPTION_MS 1500
+#define CAPTION_PERFECT_MS 3000  //the demo ends on it
+#define CAPTION_LINES 2
+#define CAPTION_X 21  //centered on the playfield; text up to 40 px wide stays clear of the next queue
+
+static const char *caption[CAPTION_LINES];
+static uint8_t caption_colors[CAPTION_LINES];
+static int caption_count;
+static uint32_t caption_ms, caption_for_ms;
+
+static void caption_add(const char *text, uint8_t color) {
+    if (caption_count < CAPTION_LINES) {
+        caption[caption_count] = text;
+        caption_colors[caption_count++] = color;
+    }
+}
+
+void show_clear_caption(int lines, int tspin, bool b2b, int combo, bool perfect) {
+    static const char *const names[] = {"", "SINGLE", "DOUBLE", "TRIPLE", "TETRIS"};
+    static char combo_text[18];
+
+    caption_count = 0;
+    if (lines < 1 || lines > 4) return;
+    //back-to-backs are shown by color alone
+    const uint8_t name_color = b2b ? O_PIECE : lines == 4 ? I_PIECE : SELECTED_TEXT;
+
+    if (perfect) {
+        caption_add("PERFECT", S_PIECE);
+        caption_add("CLEAR", S_PIECE);
+    } else {
+        if (tspin) caption_add("T-SPIN", b2b ? O_PIECE : T_PIECE);
+        caption_add(names[lines], name_color);
+        if (combo > 0) {
+            snprintf(combo_text, sizeof(combo_text), "COMBO %d", combo);
+            caption_add(combo_text, L_PIECE);
+        }
+    }
+    caption_ms = to_ms_since_boot(get_absolute_time());
+    caption_for_ms = perfect ? CAPTION_PERFECT_MS : CAPTION_MS;
+}
+
+static void render_caption() {
+    if (!caption_count || to_ms_since_boot(get_absolute_time()) - caption_ms >= caption_for_ms) return;
+    static const int ys[CAPTION_LINES][CAPTION_LINES] = {{7}, {10, 4}};  //the score and level rows
+    for (int i = 0; i < caption_count; i++) {
+        draw_text(caption[i], CAPTION_X, ys[caption_count - 1][i], 0, false, false, caption_colors[i]);
+    }
+}
+
+void render_demo_title() {
+    memcpy(framebuffer, title_background, sizeof(framebuffer));
+    draw_text("PRESS", 32, 22, 0, false, false, SELECTED_TEXT);
+    draw_text("ANY BUTTON", 32, 15, 0, false, false, SELECTED_TEXT);
+    draw_text("TO START", 32, 8, 0, false, false, SELECTED_TEXT);
+}
+
 void dim_screen(float dim_factor) {
     if (dim_factor >= 1.0f) return;
 
@@ -570,8 +627,12 @@ void render_frame() {
         snprintf(line2, sizeof(line2), "%02lu:%02lu", t / 60000, t / 1000 % 60);
     }
 
-    draw_text(line1, 20, 10, 0, false, false, UNSELECTED_TEXT);
-    draw_text(line2, 20, 4, 0, false, false, SELECTED_TEXT);
+    if (demo_mode) {
+        render_caption();
+    } else {
+        draw_text(line1, 20, 10, 0, false, false, UNSELECTED_TEXT);
+        draw_text(line2, 20, 4, 0, false, false, SELECTED_TEXT);
+    }
 
     render_bursts(!hidden);
 
@@ -858,14 +919,20 @@ void render_lobby_wait(const char *line1, const char *line2) {
     draw_text("back", 32, 3, 0, false, true, SELECTED_TEXT);
 }
 
-void render_power_menu(int cur_sel) {
-    static const char *const items[] = {"sleep", "restart", "cancel"};
+static void draw_option(const char *label, const char *value, int y, bool selected);
+
+//0 - sleep, 1 - demo, 2 - restart, 3 - idle, 4 - demo length, 5 - cancel
+void render_power_menu(int cur_sel, bool idle_demo, const char *demo_length) {
+    static const char *const actions[] = {"sleep", "demo", "restart"};
 
     display_clear();
     draw_text("power", 32, 52, 0, true, false, O_PIECE);
     for (int i = 0; i < 3; i++) {
-        draw_text(items[i], 32, 31 - 8 * i, 0, false, cur_sel == i, cur_sel == i ? SELECTED_TEXT : UNSELECTED_TEXT);
+        draw_text(actions[i], 32, 42 - 7 * i, 0, false, cur_sel == i, cur_sel == i ? SELECTED_TEXT : UNSELECTED_TEXT);
     }
+    draw_option("idle:", idle_demo ? "demo" : "sleep", 18, cur_sel == 3);
+    draw_option("demo:", demo_length, 11, cur_sel == 4);
+    draw_text("cancel", 32, 2, 0, false, cur_sel == 5, cur_sel == 5 ? SELECTED_TEXT : UNSELECTED_TEXT);
 }
 
 void render_admin_confirm(const char *line1, const char *line2, bool line1_red, int cur_sel) {

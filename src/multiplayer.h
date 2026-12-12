@@ -36,8 +36,8 @@ typedef enum {
 
 typedef enum { mp_ping_hello, mp_ping_sync, mp_ping_game } mp_ping_t;
 typedef enum { mp_over_lost, mp_over_quit, mp_over_won } mp_over_t;
-//sleep and restart are followed only on the title screen
-typedef enum { mp_power_sleep, mp_power_restart, mp_power_wake } mp_power_t;
+//sleep, restart and demo (the idle demo) are followed only on the title screen
+typedef enum { mp_power_sleep, mp_power_restart, mp_power_wake, mp_power_demo } mp_power_t;
 //the host is choosing, or has chosen and waits for a guest
 typedef enum { mp_lobby_guest, mp_lobby_choosing, mp_lobby_ready } mp_lobby_role_t;
 

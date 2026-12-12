@@ -5,3 +5,4 @@
 .vscode/ipch
 music/desktop.ini
 src/example-game.c
+__pycache__/
